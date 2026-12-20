@@ -19,6 +19,7 @@ use crate::grid::Grid;
 pub use crate::grid::GridMode;
 use crate::json::Json;
 use crate::stages::{self, Ctx};
+pub use crate::tempo_profile::{TempoChange, TempoPlateau, TempoProfile};
 use crate::SR;
 
 /// The stages a DJ result needs, in run order.
@@ -85,6 +86,9 @@ pub struct DjResult {
     /// The beat grid to a fraction of a millisecond: tempo, first beat, first downbeat and an anchor wherever the
     /// tempo changes (see `grid.rs`). None when there are too few clear attacks.
     pub grid: Option<Grid>,
+    /// Tempo stability, constant-grid drift and detected tempo changes (`tempo_profile.rs`). None when no tempo
+    /// was found.
+    pub tempo_profile: Option<TempoProfile>,
     /// How energetic the whole track is, 0 to 1 (loudness, onset rate, brightness and percussiveness; see
     /// docs/vibes.md). None when the core stage could not measure it.
     pub energy: Option<f64>,
@@ -128,7 +132,16 @@ pub fn analyze_mono(y: Vec<f32>, opts: &DjOptions) -> DjResult {
     ctx.grid_mode = opts.grid;
     let card = stages::run_only(&mut ctx, &STAGES);
     let c = &card.core;
-    let grid = crate::grid::fit(&ctx.y, ctx.sr, &c.beat_times, &c.downbeat_times, c.beats_per_bar, opts.grid);
+    let grid = crate::grid::fit_with_profile(
+        &ctx.y,
+        ctx.sr,
+        &c.beat_times,
+        &c.downbeat_times,
+        c.beats_per_bar,
+        opts.grid,
+        card.tempo_profile.as_ref(),
+        Some(&ctx.onset),
+    );
     from_card(card, grid)
 }
 
@@ -168,6 +181,7 @@ fn from_card(card: Card, grid: Option<Grid>) -> DjResult {
         cues: on_grid(card.cues, grid.as_ref()),
         loudness_db: c.loudness_db,
         grid,
+        tempo_profile: card.tempo_profile,
         energy: c.energy,
         tags: card.tags,
         errors: card.errors,
@@ -219,6 +233,7 @@ impl DjResult {
             )
             .with("beat_times", self.beat_times.clone())
             .with("grid", self.grid.as_ref().map_or(Json::Null, grid_json))
+            .with("tempo_profile", self.tempo_profile.as_ref().map_or(Json::Null, TempoProfile::to_json))
             .with("downbeat_times", self.downbeat_times.clone())
             .with("sections", Json::Arr(sections))
             .with("cues", Json::Arr(self.cues.iter().map(Cue::json).collect()))
@@ -466,5 +481,176 @@ mod tests {
         let (tag, score) = &r.tags[0];
         let tag = format!("{{\"tag\": \"{tag}\", \"score\": {score:?}}}");
         assert!(s.contains(&tag), "{tag} missing from {s}");
+        assert!(s.contains("\"tempo_profile\""), "tempo_profile missing from {s}");
+    }
+
+    /// Synthesises a mono kick click track at engine SR (22,050 Hz) with hits at `times` (seconds) and optional
+    /// syncopated hi-hat / perc pulses at `extra`.
+    fn synth_beats_mono(times: &[f64], extra: &[f64], seconds: f64) -> Vec<f32> {
+        let sr = SR as f64;
+        let n = (sr * seconds) as usize;
+        let mut y = vec![0.0f32; n];
+        let kick_len = (0.045 * sr) as usize;
+        for (k, &t0) in times.iter().enumerate() {
+            let start = libm::round(t0 * sr) as usize;
+            if start + kick_len >= n {
+                break;
+            }
+            let gain = if k % 4 == 0 { 1.0 } else { 0.7 };
+            for i in 0..kick_len {
+                let t = i as f64 / sr;
+                y[start + i] +=
+                    (gain * libm::exp(-t / 0.008) * libm::sin(2.0 * std::f64::consts::PI * 65.0 * t)) as f32;
+            }
+        }
+        let hat_len = (0.018 * sr) as usize;
+        for &t0 in extra {
+            let start = libm::round(t0 * sr) as usize;
+            if start + hat_len >= n {
+                break;
+            }
+            for i in 0..hat_len {
+                let t = i as f64 / sr;
+                let h = ((i as u64).wrapping_mul(2_654_435_761) % 1000) as f64 / 500.0 - 1.0;
+                y[start + i] += (0.35 * libm::exp(-t / 0.004) * h) as f32;
+            }
+        }
+        y
+    }
+
+    #[test]
+    fn tempo_profile_steady_and_short_tracks() {
+        // Steady 124 BPM (60 s): steady, < 15 ms drift, no changes, 1 grid anchor, present in card.extras.
+        let p = 60.0 / 124.0;
+        let beats: Vec<f64> = (0..).map(|k| 0.25 + k as f64 * p).take_while(|&t| t < 59.5).collect();
+        let y = synth_beats_mono(&beats, &[], 60.0);
+        let card = crate::analyze(y.clone(), Some(4), None);
+        assert!(card.extras.get("core.tempo_profile").is_some());
+        let r = analyze_mono(y, &DjOptions::default().with_beats_per_bar(4));
+        let tp = r.tempo_profile.as_ref().unwrap();
+        assert_eq!(tp.kind, "steady", "{tp:?}");
+        assert!(tp.max_drift_ms < 15.0, "{tp:?}");
+        assert!(tp.changes.is_empty(), "{tp:?}");
+        let g = r.grid.as_ref().unwrap();
+        assert_eq!(g.anchors.len(), 1, "{g:?}");
+        assert!((g.bpm - 124.0).abs() < 0.05, "{g:?}");
+
+        // Short track (< 20 s): graceful "steady" without panic.
+        let short_beats: Vec<f64> = (0..).map(|k| 0.2 + k as f64 * p).take_while(|&t| t < 11.5).collect();
+        let r_short = analyze_mono(synth_beats_mono(&short_beats, &[], 12.0), &DjOptions::default());
+        let tp_short = r_short.tempo_profile.as_ref().unwrap();
+        assert_eq!(tp_short.kind, "steady", "{tp_short:?}");
+        assert!(tp_short.changes.is_empty());
+    }
+
+    #[test]
+    fn tempo_profile_switch_emits_two_grid_anchors() {
+        let mut beats = Vec::new();
+        let mut t = 0.25;
+        while t < 134.0 {
+            beats.push(t);
+            t += 60.0 / 120.0;
+        }
+        let switch_at = t;
+        while t < 200.0 {
+            beats.push(t);
+            t += 60.0 / 126.0;
+        }
+        let y = synth_beats_mono(&beats, &[], 201.0);
+        let r = analyze_mono(y.clone(), &DjOptions::default().with_beats_per_bar(4));
+        let tp = r.tempo_profile.as_ref().unwrap();
+        assert_eq!(tp.kind, "switch", "{tp:?}");
+        assert!(tp.max_drift_ms > 60.0, "{tp:?}");
+        assert_eq!(tp.changes.len(), 1, "{tp:?}");
+        let c = &tp.changes[0];
+        assert_eq!(c.kind, "switch");
+        assert!((c.at_s - switch_at).abs() < 2.5, "{c:?} vs {switch_at}");
+        assert!((c.from_bpm - 120.0).abs() < 0.8, "{c:?}");
+        assert!((c.to_bpm - 126.0).abs() < 0.8, "{c:?}");
+        let g = r.grid.as_ref().unwrap();
+        assert_eq!(g.anchors.len(), 2, "{g:?}");
+        assert!((g.anchors[0].bpm - 120.0).abs() < 0.1, "{g:?}");
+        assert!((g.anchors[1].bpm - 126.0).abs() < 0.1, "{g:?}");
+        assert!((g.anchors[1].time - switch_at).abs() < 2.5, "{g:?} vs {switch_at}");
+
+        // GridMode::Constant still forces 1 anchor while tempo_profile still reports the switch.
+        let rc = analyze_mono(y, &DjOptions::default().with_beats_per_bar(4).with_grid(GridMode::Constant));
+        assert_eq!(rc.grid.as_ref().unwrap().anchors.len(), 1);
+        assert_eq!(rc.tempo_profile.as_ref().unwrap().kind, "switch");
+    }
+
+    #[test]
+    fn tempo_profile_ramp_live_set_and_syncopation() {
+        // 1. Gradual ramp 118 -> 128 BPM over 90 s.
+        let mut ramp_beats = Vec::new();
+        let mut t = 0.25;
+        while t < 90.0 {
+            ramp_beats.push(t);
+            let bpm = 118.0 + 10.0 * (t / 90.0);
+            t += 60.0 / bpm;
+        }
+        let r_ramp =
+            analyze_mono(synth_beats_mono(&ramp_beats, &[], 91.0), &DjOptions::default().with_beats_per_bar(4));
+        let tp_ramp = r_ramp.tempo_profile.as_ref().unwrap();
+        assert_eq!(tp_ramp.kind, "ramp", "{tp_ramp:?}");
+        assert!(tp_ramp.max_drift_ms > 60.0, "{tp_ramp:?}");
+
+        // 2. Live drifting track (human tempo wander +-3% sinusoidal).
+        let mut live_beats = Vec::new();
+        let mut t = 0.25;
+        while t < 110.0 {
+            live_beats.push(t);
+            let bpm = 120.0 * (1.0 + 0.03 * libm::sin(2.0 * std::f64::consts::PI * t / 40.0));
+            t += 60.0 / bpm;
+        }
+        let r_live =
+            analyze_mono(synth_beats_mono(&live_beats, &[], 111.0), &DjOptions::default().with_beats_per_bar(4));
+        let tp_live = r_live.tempo_profile.as_ref().unwrap();
+        assert_eq!(tp_live.kind, "live", "{tp_live:?}");
+        assert!(tp_live.max_drift_ms > 60.0, "{tp_live:?}");
+
+        // 3. Multi-switch medley / set (120 -> 128 -> 115 BPM).
+        let mut set_beats = Vec::new();
+        let mut t = 0.25;
+        for &(bpm, end_s) in &[(120.0, 42.0), (128.0, 84.0), (115.0, 126.0)] {
+            while t < end_s {
+                set_beats.push(t);
+                t += 60.0 / bpm;
+            }
+        }
+        let r_set = analyze_mono(synth_beats_mono(&set_beats, &[], 127.0), &DjOptions::default().with_beats_per_bar(4));
+        let tp_set = r_set.tempo_profile.as_ref().unwrap();
+        assert_eq!(tp_set.kind, "set", "{tp_set:?}");
+        assert!(tp_set.changes.len() >= 2, "{tp_set:?}");
+        let g_set = r_set.grid.as_ref().unwrap();
+        assert_eq!(g_set.anchors.len(), 3, "{g_set:?}");
+        assert!((g_set.anchors[0].bpm - 120.0).abs() < 0.1, "{g_set:?}");
+        assert!((g_set.anchors[1].bpm - 128.0).abs() < 0.1, "{g_set:?}");
+        assert!((g_set.anchors[2].bpm - 115.0).abs() < 0.1, "{g_set:?}");
+
+        // 4. Dotted-eighth (4:3) and triplet (3:2) syncopation on a steady 120 BPM track remains "steady".
+        let mut steady_beats = Vec::new();
+        let mut t = 0.25;
+        while t < 80.0 {
+            steady_beats.push(t);
+            t += 60.0 / 120.0;
+        }
+        let mut extra = Vec::new();
+        let mut t = 20.25;
+        while t < 50.0 {
+            extra.push(t);
+            t += 60.0 / 160.0; // 4:3 dotted eighths
+        }
+        let mut t = 50.25;
+        while t < 80.0 {
+            extra.push(t);
+            t += 60.0 / 180.0; // 3:2 triplets
+        }
+        let r_sync =
+            analyze_mono(synth_beats_mono(&steady_beats, &extra, 81.0), &DjOptions::default().with_beats_per_bar(4));
+        let tp_sync = r_sync.tempo_profile.as_ref().unwrap();
+        assert_eq!(tp_sync.kind, "steady", "{tp_sync:?}");
+        assert!(tp_sync.max_drift_ms < 15.0, "{tp_sync:?}");
+        assert_eq!(r_sync.grid.as_ref().unwrap().anchors.len(), 1);
     }
 }

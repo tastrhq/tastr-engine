@@ -73,6 +73,9 @@ pub struct Card {
     pub sections: Vec<Section>,
     /// Suggested DJ cue points (cues.rs), also in extras["sections.cues"].
     pub cues: Vec<crate::cues::Cue>,
+    /// Tempo stability, constant-grid drift and tempo-change profile (tempo_profile.rs), also in
+    /// extras["core.tempo_profile"].
+    pub tempo_profile: Option<crate::tempo_profile::TempoProfile>,
     pub tags: Vec<(String, f64)>,
     pub suggestions: Vec<Suggestion>,
     /// name -> (times, values)

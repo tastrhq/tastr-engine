@@ -161,6 +161,139 @@ pub fn fit(y: &[f32], sr: f64, beats: &[f64], downbeats: &[f64], beats_per_bar: 
     })
 }
 
+/// As `fit`, but uses detected tempo plateaus from `profile` to emit one fitted anchor per sustained plateau
+/// on `"switch"` and `"set"` tracks in `GridMode::Auto`. Steady, live, ramp and `GridMode::Constant` tracks
+/// use `fit` unchanged.
+#[allow(clippy::too_many_arguments)]
+pub fn fit_with_profile(
+    y: &[f32],
+    sr: f64,
+    beats: &[f64],
+    downbeats: &[f64],
+    beats_per_bar: i64,
+    mode: GridMode,
+    profile: Option<&crate::tempo_profile::TempoProfile>,
+    onset_env: Option<&[f32]>,
+) -> Option<Grid> {
+    let Some(prof) = profile else {
+        return fit(y, sr, beats, downbeats, beats_per_bar, mode);
+    };
+    if mode != GridMode::Auto || !matches!(prof.kind, "switch" | "set") || prof.plateaus.len() < 2 {
+        return fit(y, sr, beats, downbeats, beats_per_bar, mode);
+    }
+    if y.is_empty() || sr <= 0.0 {
+        return None;
+    }
+    if let Some(g) = fit_plateaus(y, sr, beats, downbeats, beats_per_bar, &prof.plateaus, onset_env) {
+        return Some(g);
+    }
+    fit(y, sr, beats, downbeats, beats_per_bar, mode)
+}
+
+/// Fits one sample-accurate anchor per sustained tempo plateau. Returns `None` if any plateau lacks enough
+/// clear attacks (letting the caller fall back to `fit`).
+fn fit_plateaus(
+    y: &[f32],
+    sr: f64,
+    beats: &[f64],
+    downbeats: &[f64],
+    beats_per_bar: i64,
+    plateaus: &[crate::tempo_profile::TempoPlateau],
+    onset_env: Option<&[f32]>,
+) -> Option<Grid> {
+    let onset_fn = OnsetFunction::new(y, sr);
+    let hop = crate::spectral::HOP;
+    let fps = sr / hop as f64;
+    let mut segments: Vec<Segment> = Vec::with_capacity(plateaus.len());
+
+    for p in plateaus {
+        if !(p.bpm > 0.0 && p.end_s > p.start_s) {
+            return None;
+        }
+        let period = 60.0 / p.bpm;
+        let search = SEARCH_S.min(0.2 * period);
+        let lo = beats.partition_point(|&t| t < p.start_s);
+        let hi = beats.partition_point(|&t| t <= p.end_s);
+        let mut p_beats: Vec<f64> = beats[lo..hi].to_vec();
+
+        let beats_match_plateau = p_beats.len() >= MIN_POINTS && {
+            let gaps: Vec<f64> = p_beats.windows(2).map(|w| w[1] - w[0]).collect();
+            let med = crate::np::median(&gaps);
+            med.is_finite() && (med - period).abs() <= 0.05 * period
+        };
+
+        // If the global beat tracker could not follow a large tempo jump, track this plateau's onset slice
+        // at its own tempo so the anchor still snaps to its real attacks.
+        if let (false, Some(env)) = (beats_match_plateau, onset_env) {
+            let fa = (libm::floor(p.start_s * fps) as usize).min(env.len());
+            let fb = (libm::ceil(p.end_s * fps) as usize).min(env.len());
+            if fb.saturating_sub(fa) >= 16 {
+                let (_, tracked) = crate::rhythm::beat_track(&env[fa..fb], sr, hop, Some(p.bpm));
+                let local: Vec<f64> = tracked.iter().map(|&f| (fa + f) as f64 / fps).collect();
+                if local.len() >= MIN_POINTS {
+                    p_beats = local;
+                }
+            }
+        }
+        if p_beats.len() < MIN_POINTS {
+            return None;
+        }
+        let counts = beat_counts(&p_beats);
+        let mut points: Vec<(f64, f64, f64)> = Vec::new();
+        for (&b, &k) in p_beats.iter().zip(&counts) {
+            if let Some((t, s)) = onset_fn.peak(b - search, b + search) {
+                if s >= MIN_STRENGTH {
+                    points.push((k, t, s));
+                }
+            }
+        }
+        if points.len() < MIN_POINTS {
+            return None;
+        }
+        let seg = fit_line(&points, period);
+        if seg.used < MIN_POINTS || !seg.period.is_finite() || seg.period <= 0.0 {
+            return None;
+        }
+        let fitted_bpm = 60.0 / seg.period;
+        if (fitted_bpm - p.bpm).abs() > 0.04 * p.bpm {
+            return None;
+        }
+        segments.push(seg);
+    }
+
+    let first = &segments[0];
+    let t_first = first.at(first.k0);
+    let first_beat = t_first - libm::floor(t_first / first.period + 1e-9) * first.period;
+    let mut anchors = vec![Anchor { time: round_dec(first_beat, 4), bpm: round_dec(60.0 / first.period, 3) }];
+    for s in &segments[1..] {
+        let t = round_dec(s.at(s.k0), 4);
+        if t <= anchors.last().unwrap().time {
+            return None;
+        }
+        anchors.push(Anchor { time: t, bpm: round_dec(60.0 / s.period, 3) });
+    }
+    let first_downbeat = downbeats.first().map(|&d| {
+        let seg = segments.iter().rev().find(|s| s.at(s.k0) <= d + 0.5 * s.period).unwrap_or(first);
+        let on_grid = seg.at(libm::round((d - seg.intercept) / seg.period));
+        let bar = beats_per_bar.max(1) as f64 * first.period;
+        if std::ptr::eq(seg, first) {
+            on_grid - libm::floor(on_grid / bar + 1e-9) * bar
+        } else {
+            on_grid
+        }
+    });
+    let (sse, w): (f64, f64) =
+        segments.iter().map(|s| (s.sse, s.weight)).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+    Some(Grid {
+        bpm: anchors[0].bpm,
+        first_beat: anchors[0].time,
+        first_downbeat: first_downbeat.map(|t| round_dec(t, 4)),
+        anchors,
+        fit_ms: round_dec(1000.0 * libm::sqrt(sse / w.max(1e-12)), 2),
+        beats_used: segments.iter().map(|s| s.used).sum(),
+    })
+}
+
 /// Whether the beats are an even grid (the core stage's beats for a steady track, rounded to milliseconds); the
 /// first may be clamped to 0 s, so it doesn't count.
 fn is_even(beats: &[f64]) -> bool {
