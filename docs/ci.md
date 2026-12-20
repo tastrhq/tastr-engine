@@ -71,6 +71,12 @@ the owner's pull requests MEMBER, not OWNER. The `hold` label keeps a pull reque
 **Settings > General > Pull Requests > Allow auto-merge**, and the `AUTOMERGE_TOKEN` secret for anything beyond
 docs.
 
+`automerge.yml` and `codex-review.yml` run on `pull_request_target`, so their rules always come from `main`. Since
+December 2026 GitHub blocks that event in public repositories unless an Actions policy allows it, and the runs end
+in `startup_failure`. The TastrHq organisation has one (**Settings > Actions > Policies**) that allows
+`pull_request_target` for these two workflows in this repository only. Neither workflow checks out or runs pull
+request code.
+
 ## Release
 
 `release.yml` builds the `tastr-engine` program for macOS (Apple silicon) and Linux (x86-64, ARM), publishes the
