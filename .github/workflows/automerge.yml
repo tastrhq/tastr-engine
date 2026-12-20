@@ -10,7 +10,8 @@ name: automerge
 # - The `hold` label keeps a PR for a person: adding it turns auto-merge off, removing it turns it back on. Drafts
 #   are skipped until marked ready.
 #
-# A PR qualifies when it comes from a branch in this repository and its author is the owner or Claude (claude[bot]). Needs "Allow auto-merge" on in the repository settings
+# A PR qualifies when it comes from a branch in this repository and its author is the owner (matched by login,
+# `pocketIlmatto`, since an organisation's owner shows as MEMBER, not OWNER) or Claude (claude[bot]). Needs "Allow auto-merge" on in the repository settings
 # (General > Pull Requests).
 #
 # pull_request_target, so the rules always come from main: a PR that edits this file can't loosen them for
@@ -28,7 +29,7 @@ jobs:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft &&
-      (github.event.pull_request.author_association == 'OWNER' || github.event.pull_request.user.login == 'claude[bot]')
+      (github.event.pull_request.user.login == 'pocketIlmatto' || github.event.pull_request.user.login == 'claude[bot]')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

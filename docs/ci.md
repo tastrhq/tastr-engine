@@ -66,8 +66,16 @@ protection** on.
 ## Auto-merge
 
 `automerge.yml` turns on auto-merge (squash) for the owner's and Claude's pull requests, so each merges once
-`test` and `codex-review` pass. The `hold` label keeps a pull request for the owner. It needs **Settings >
-General > Pull Requests > Allow auto-merge**, and the `AUTOMERGE_TOKEN` secret for anything beyond docs.
+`test` and `codex-review` pass. The owner is matched by login (`pocketIlmatto`): in an organisation GitHub marks
+the owner's pull requests MEMBER, not OWNER. The `hold` label keeps a pull request for the owner. It needs
+**Settings > General > Pull Requests > Allow auto-merge**, and the `AUTOMERGE_TOKEN` secret for anything beyond
+docs.
+
+`automerge.yml` and `codex-review.yml` run on `pull_request_target`, so their rules always come from `main`. Since
+December 2026 GitHub blocks that event in public repositories unless an Actions policy allows it, and the runs end
+in `startup_failure`. The TastrHq organisation has one (**Settings > Actions > Policies**) that allows
+`pull_request_target` for these two workflows in this repository only. Neither workflow checks out or runs pull
+request code.
 
 ## Release
 
@@ -157,4 +165,4 @@ nothing, and crates.io publishing uses trusted publishing rather than a token ([
 
 | Secret | Used by | Made at | Renew |
 | --- | --- | --- | --- |
-| `AUTOMERGE_TOKEN` (optional) | `automerge.yml` | GitHub **Settings > Developer settings > Fine-grained tokens**, owner's account, this repository only, **Contents**, **Pull requests** and **Workflows**: Read and write | New token, replace the secret, revoke the old |
+| `AUTOMERGE_TOKEN` (optional) | `automerge.yml` | GitHub **Settings > Developer settings > Fine-grained tokens**, resource owner **TastrHq**, this repository (one token may cover `TastrHq/tastr` too), **Contents**, **Pull requests** and **Workflows**: Read and write | New token, replace the secret, revoke the old |
