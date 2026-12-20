@@ -26,6 +26,7 @@ pub mod rhythm;
 pub mod segment;
 pub mod spectral;
 pub mod stages;
+pub mod tempo_profile;
 #[cfg(all(test, feature = "decode"))]
 mod testaudio;
 

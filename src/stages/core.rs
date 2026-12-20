@@ -70,7 +70,7 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
     let rms_db: Vec<f32> = ctx.rms.iter().map(|&v| 20.0f32 * libm::log10f(v.max(1e-5))).collect();
     let n_frames = ctx.onset.len();
 
-    let (bpm, beat_frames, bpm_conf, stability, pulse_clarity) = tempo_and_beats(ctx, n_frames);
+    let (bpm, beat_frames, profile_frames, bpm_conf, stability, pulse_clarity) = tempo_and_beats(ctx, n_frames);
     let fits = bpm.and_then(|b| loop_tempo(b, duration, if ctx.beats_per_bar == Some(3) { 3 } else { 4 }));
     // A loop takes its exact tempo; its grid starts at 0 only when the tracked beats agree that it starts on a
     // beat (a clip that merely has a loop's length keeps its own beat phase, and its bar 1 is found as usual).
@@ -100,6 +100,11 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
     if let Some(bpm) = bpm {
         let beat_times: Vec<f64> = beat_frames.iter().map(|f| f * HOP as f64 / sr).collect();
         set_tempo(ctx, card, bpm, bpm_conf, &beat_times, &beat_idx, duration, looped);
+        let profile_beats: Vec<f64> =
+            profile_frames.iter().map(|f| f * HOP as f64 / sr).filter(|&t| t >= 0.0 && t <= duration).collect();
+        let profile = crate::tempo_profile::analyze(&profile_beats, &ctx.onset, sr, HOP, bpm, duration);
+        card.extras.set("core.tempo_profile", profile.to_json());
+        card.tempo_profile = Some(profile);
     }
     set_features(ctx, card, bpm, &beat_idx, &rms_db, duration, (stability, pulse_clarity));
     set_key(ctx, card);
@@ -326,13 +331,13 @@ pub fn beat_index(frames: &[f64], n_frames: usize) -> Vec<usize> {
     frames.iter().map(|&f| clip(round_half_even(f), 0.0, n_frames as f64 - 1.0) as usize).collect()
 }
 
-/// _tempo_and_beats: (bpm, beat frames, confidence, stability, pulse clarity).
-pub(crate) fn tempo_and_beats(ctx: &mut Ctx, n_frames: usize) -> (Option<f64>, Vec<f64>, f64, f64, f64) {
+/// _tempo_and_beats: (bpm, beat frames, profile beat frames, confidence, stability, pulse clarity).
+pub(crate) fn tempo_and_beats(ctx: &mut Ctx, n_frames: usize) -> (Option<f64>, Vec<f64>, Vec<f64>, f64, f64, f64) {
     let Ctx { onset, low_flux, tempogram, log_mel, log_mel_freqs, mel_perc, mel_perc_freqs, air_flux, sr, .. } = ctx;
     let meter_of = |frames: &[f64]| meter_score(&beat_index(frames, n_frames), log_mel, log_mel_freqs, None);
     let backbeat_of = |frames: &[f64]| fast_backbeat(frames, &mid_drum_hits(mel_perc, mel_perc_freqs, air_flux));
     let constant = ctx.grid_mode == crate::grid::GridMode::Constant;
-    tempo_from_envelopes(onset, low_flux, *sr, n_frames, tempogram, &meter_of, &backbeat_of, constant)
+    tempo_from_envelopes_with_raw(onset, low_flux, *sr, n_frames, tempogram, &meter_of, &backbeat_of, constant)
 }
 
 /// The drum part between kick and hats (snare, clap, perc) as an onset strength per frame of `mel`, a
@@ -383,10 +388,26 @@ pub fn tempo_from_envelopes(
     backbeat_of: &dyn Fn(&[f64]) -> (f64, f64),
     constant: bool,
 ) -> (Option<f64>, Vec<f64>, f64, f64, f64) {
+    let (bpm, frames, _, conf, stability, pulse) =
+        tempo_from_envelopes_with_raw(onset, low_flux, sr, n_frames, tempogram, meter_of, backbeat_of, constant);
+    (bpm, frames, conf, stability, pulse)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tempo_from_envelopes_with_raw(
+    onset: &[f32],
+    low_flux: &[f32],
+    sr: f64,
+    n_frames: usize,
+    tempogram: &mut Option<Vec<f64>>,
+    meter_of: &dyn Fn(&[f64]) -> f64,
+    backbeat_of: &dyn Fn(&[f64]) -> (f64, f64),
+    constant: bool,
+) -> (Option<f64>, Vec<f64>, Vec<f64>, f64, f64, f64) {
     let hop = HOP as f64;
     let max = onset.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
     if n_frames < 2 || max <= 1e-6 || std_f32(onset) < 1e-6 {
-        return (None, Vec::new(), 0.0, 0.0, 0.0);
+        return (None, Vec::new(), Vec::new(), 0.0, 0.0, 0.0);
     }
     let frames = tracked_beats(onset, sr, n_frames);
     let bpm = 60.0 / (median(&diffs(&frames)) * hop / sr);
@@ -395,9 +416,16 @@ pub fn tempo_from_envelopes(
     let (mut bpm, frames) = double_for_fast_backbeat(bpm, frames, backbeat_of);
     let ibis: Vec<f64> = diffs(&frames).iter().map(|d| d * hop / sr).collect();
     let stability = if ibis.is_empty() { 0.0 } else { clip(1.0 - std(&ibis) / (mean(&ibis) + 1e-9) * 4.0, 0.0, 1.0) };
+    let raw_frames = frames.clone();
     let frames = regularize(&frames, n_frames);
-    let frames =
-        if is_uniform(&frames) { frames } else { one_phase(&frames, onset, n_frames, constant).unwrap_or(frames) };
+    let (frames, one_phased) = if is_uniform(&frames) {
+        (frames, false)
+    } else if let Some(even) = one_phase(&frames, onset, n_frames, constant) {
+        (even, !constant)
+    } else {
+        (frames, false)
+    };
+    let profile_frames = if one_phased { frames.clone() } else { raw_frames };
     let picked: Vec<f32> = beat_index(&frames, n_frames).into_iter().map(|i| onset[i]).collect();
     let ratio = mean_f32(&picked) / (mean_f32(onset) + 1e-9);
     let pulse = clip(((ratio - 1.0) as f64) / PULSE_SCALE, 0.0, 1.0);
@@ -410,7 +438,7 @@ pub fn tempo_from_envelopes(
         }
         bpm = 60.0 * sr / (hop * period);
     }
-    (Some(bpm), frames, 0.5 * stability + 0.5 * pulse, stability, pulse)
+    (Some(bpm), frames, profile_frames, 0.5 * stability + 0.5 * pulse, stability, pulse)
 }
 
 /// The beat tracker's beats, or an even grid at its tempo (120 BPM when it has none) when it finds too few.

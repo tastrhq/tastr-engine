@@ -4,6 +4,17 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
+## Unreleased
+
+- The `core` stage (0.11.0) adds tempo-stability, constant-grid drift and tempo-change profiling in
+  `extras["core.tempo_profile"]` and on `DjResult.tempo_profile` (`tempo_profile` in `tastr-engine dj` JSON).
+  It estimates a local tempo curve every 3 s from 12 s windows clamped to 0.78–1.28x the global BPM (avoiding
+  half/double-time, 3:2 and 4:3 false alarms), measures constant-grid phase drift across 16 s windows
+  (`max_drift_ms`, `steady_share`), classifies each track as `"steady"`, `"switch"`, `"ramp"`, `"live"` or
+  `"set"`, and reports detected transitions in `changes` (`{at_s, from_bpm, to_bpm, kind}`) and sustained
+  steady stretches in `plateaus`. In `GridMode::Auto`, `dj` emits one fitted grid anchor per sustained
+  plateau on `"switch"` and `"set"` tracks while keeping the existing single-anchor grid on `"steady"` tracks.
+
 ## 0.10.0
 
 - Opus in WebM and Matroska now ends where the source does: the decoder trims the end padding that the last
