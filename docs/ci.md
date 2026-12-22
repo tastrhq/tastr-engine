@@ -65,9 +65,12 @@ protection** on.
 
 ## Auto-merge
 
-`automerge.yml` turns on auto-merge (squash) for the owner's and Claude's pull requests, so each merges once
-`test` and `codex-review` pass. The owner is matched by login (`pocketIlmatto`): in an organisation GitHub marks
-the owner's pull requests MEMBER, not OWNER. The `hold` label keeps a pull request for the owner. It needs
+`automerge.yml` turns on auto-merge (squash) for the owner's pull requests, so each merges once `test` and
+`codex-review` pass. The owner is matched by login (`pocketIlmatto`): in an organisation GitHub marks the owner's
+pull requests MEMBER, not OWNER. A pull request that anyone else opened, an agent such as `claude[bot]` included,
+waits for the owner's review and merge. So does one of hers that someone else pushed to, took `hold` off or reopened:
+an auto-merge that is on for it is turned off, and the run's summary says why. Pushes are read from GitHub's activity
+list for the branch, back to its latest creation. The `hold` label keeps a pull request for the owner. It needs
 **Settings > General > Pull Requests > Allow auto-merge**, and the `AUTOMERGE_TOKEN` secret for anything beyond
 docs.
 
