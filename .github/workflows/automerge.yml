@@ -10,9 +10,12 @@ name: automerge
 # - The `hold` label keeps a PR for a person: adding it turns auto-merge off, removing it turns it back on. Drafts
 #   are skipped until marked ready.
 #
-# A PR qualifies when it comes from a branch in this repository and its author is the owner (matched by login,
-# `pocketIlmatto`, since an organisation's owner shows as MEMBER, not OWNER) or Claude (claude[bot]). Needs "Allow auto-merge" on in the repository settings
-# (General > Pull Requests).
+# A PR qualifies when it comes from a branch in this repository, its author is the owner (matched by login,
+# `pocketIlmatto`, since an organisation's owner shows as MEMBER, not OWNER), the event is the owner's, and everything
+# that changed its branch since the branch was created was hers, read from GitHub's activity list for the branch. One
+# that an agent (claude[bot], say) or anyone else opened waits for the owner's review and merge. So does one of hers
+# that someone else pushed to, took `hold` off or reopened, or whose history can't be read: an auto-merge that is on
+# for it is turned off. Needs "Allow auto-merge" on in the repository settings (General > Pull Requests).
 #
 # pull_request_target, so the rules always come from main: a PR that edits this file can't loosen them for
 # itself. The job never checks out or runs the PR's code; it only reads its file list and labels.
@@ -29,7 +32,8 @@ jobs:
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
       !github.event.pull_request.draft &&
-      (github.event.pull_request.user.login == 'pocketIlmatto' || github.event.pull_request.user.login == 'claude[bot]')
+      github.event.pull_request.user.login == 'pocketIlmatto' &&
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled' || github.event.label.name == 'hold')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -41,13 +45,54 @@ jobs:
           OWNER_TOKEN: ${{ secrets.AUTOMERGE_TOKEN }}
           PR: ${{ github.event.pull_request.number }}
           HOLD: ${{ contains(github.event.pull_request.labels.*.name, 'hold') }}
+          OWNER: pocketIlmatto
+          SENDER: ${{ github.event.sender.login }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
         run: |
-          by=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" -q '.auto_merge.enabled_by.login // empty')
-          if [ "$HOLD" = "true" ]; then
-            echo "Labelled hold: this one waits for a person." | tee -a "$GITHUB_STEP_SUMMARY"
+          pr_json=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          by=$(printf '%s' "$pr_json" | jq -r '.auto_merge.enabled_by.login // empty')
+          head=$(printf '%s' "$pr_json" | jq -r '.head.sha // empty')
+          turn_off() {
             if [ -n "$by" ]; then
               GH_TOKEN=${OWNER_TOKEN:-$GH_TOKEN} gh pr merge "$PR" --repo "$GITHUB_REPOSITORY" --disable-auto
             fi
+          }
+          if [ "$HOLD" = "true" ]; then
+            echo "Labelled hold: this one waits for a person." | tee -a "$GITHUB_STEP_SUMMARY"
+            turn_off
+            exit 0
+          fi
+          # Logins compare without case, as GitHub's do.
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+          owner=$(lower "$OWNER")
+          why=""
+          if [ "$(lower "$SENDER")" != "$owner" ]; then
+            why="$SENDER acted on it"
+          else
+            # What changed the branch, newest first, down to its latest creation. A deletion puts nothing on the
+            # branch, and what came before the latest creation was an earlier branch of the same name. The list counts
+            # only once it holds the PR's current head; GitHub can take a few seconds to add the newest push.
+            pushes=""
+            for try in 1 2 3 4 5; do
+              if list=$(gh api -X GET "repos/$GITHUB_REPOSITORY/activity" -f ref="refs/heads/$BRANCH" -f per_page=100 \
+                    --paginate -q '.[] | [.activity_type, (.actor.login // "unknown"), .after, .timestamp] | @tsv'); then
+                pushes=$(printf '%s\n' "$list" | awk -F'\t' \
+                  'created || $1 == "" || $1 == "branch_deletion" { next } { print } $1 == "branch_creation" { created = 1 }')
+                if [ -n "$head" ] && printf '%s\n' "$pushes" | cut -f3 | grep -qxF "$head"; then break; fi
+              fi
+              pushes=""
+              if [ "$try" != 5 ]; then sleep 10; fi
+            done
+            if [ -z "$pushes" ]; then
+              why="its branch's push history couldn't be read"
+            else
+              others=$(printf '%s\n' "$pushes" | cut -f2 | sort -u | while read -r p; do [ "$(lower "$p")" = "$owner" ] || echo "$p"; done | paste -sd, -)
+              if [ -n "$others" ]; then why="$others pushed to its branch"; fi
+            fi
+          fi
+          if [ -n "$why" ]; then
+            echo "Waits for the owner's review and merge: $why. Merge it by hand once reviewed." | tee -a "$GITHUB_STEP_SUMMARY"
+            turn_off
             exit 0
           fi
           if [ -n "$OWNER_TOKEN" ]; then
