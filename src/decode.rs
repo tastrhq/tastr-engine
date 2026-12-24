@@ -7,7 +7,8 @@
 use std::io::Cursor;
 use std::sync::Arc;
 
-use symphonia::core::codecs::audio::well_known::CODEC_ID_OPUS;
+use symphonia::core::audio::{layouts, Channels};
+use symphonia::core::codecs::audio::well_known::{CODEC_ID_AAC, CODEC_ID_OPUS};
 use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
@@ -132,7 +133,15 @@ impl Source {
         let track_id = track.id;
         let time_base = track.time_base;
         let gapless = track.delay.unwrap_or(0) as u64 + track.padding.unwrap_or(0) as u64;
-        let params = track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("no audio track")?.clone();
+        let mut params = track.codec_params.as_ref().and_then(|c| c.audio()).ok_or("no audio track")?.clone();
+        if params.codec == CODEC_ID_AAC {
+            if let Some(core) = params.extra_data.as_deref().and_then(aac_core_config) {
+                // The container may state the HE-AAC output rate and channels; what is decoded is the core's.
+                params.sample_rate = Some(core.sample_rate);
+                params.channels = Some(core.channels);
+                params.extra_data = Some(core.config.into_boxed_slice());
+            }
+        }
         let sr = if params.codec == CODEC_ID_OPUS { opus::RATE } else { params.sample_rate.unwrap_or(0) };
         if sr != 0 {
             crate::resample::check_rate(sr)?;
@@ -574,6 +583,103 @@ fn push_mono(out: &mut Vec<f32>, interleaved: &[f32], channels: usize) {
 }
 
 /// The first edit of an MP4's sound track: skip `skip` units of `media_timescale`, then play `seconds`.
+/// For an AAC track whose AudioSpecificConfig says HE-AAC or HE-AAC v2 outright (object type 5 or 29, "explicit
+/// hierarchical signalling", `mp4a.40.5` / `mp4a.40.29`), the config of the plain AAC-LC core inside it, which
+/// symphonia decodes; it refuses the HE-AAC config itself ("aac too complex"). symphonia has no SBR, so the core
+/// gives the audio at half the output rate without the top octave the SBR data rebuilds, exactly as it already
+/// does for files that signal HE-AAC only inside the stream (implicit signalling). PS (v2) gives the mono core.
+/// None for any other config, which is left as it is.
+fn aac_core_config(asc: &[u8]) -> Option<AacCore> {
+    let mut r = Bits { b: asc, at: 0 };
+    let object_type = |r: &mut Bits| match r.take(5)? {
+        31 => Some(32 + r.take(6)?),
+        t => Some(t),
+    };
+    // The sampling frequency index, with its 24-bit rate when the index is the escape (15), as written.
+    let rate = |r: &mut Bits| match r.take(4)? {
+        15 => Some((15u32 << 24 | r.take(24)?, 28)),
+        i => Some((i, 4)),
+    };
+    if !matches!(object_type(&mut r)?, 5 | 29) {
+        return None;
+    }
+    let (core_rate, rate_bits) = rate(&mut r)?;
+    let channels = r.take(4)?;
+    let _output_rate = rate(&mut r)?;
+    // The core must be AAC-LC with a GASpecificConfig of 1024-sample frames, no core coder and no extension.
+    if object_type(&mut r)? != 2 || r.take(3)? != 0 {
+        return None;
+    }
+    let layout = match channels {
+        1 => layouts::CHANNEL_LAYOUT_MONO,
+        2 => layouts::CHANNEL_LAYOUT_STEREO,
+        _ => return None, // symphonia decodes at most two channels of AAC
+    };
+    let sample_rate = match core_rate {
+        i if i >> 24 == 15 => i & 0xff_ffff,
+        i => *AAC_RATES.get(i as usize)?,
+    };
+    let mut w = BitWriter::default();
+    w.put(2, 5);
+    w.put(core_rate, rate_bits);
+    w.put(channels, 4);
+    w.put(0, 3);
+    Some(AacCore { config: w.finish(), sample_rate, channels: layout })
+}
+
+/// The MPEG-4 audio sampling frequencies by index (ISO/IEC 14496-3, 1.6.3.4).
+const AAC_RATES: [u32; 13] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+
+/// The AAC-LC core of an HE-AAC track: its AudioSpecificConfig, rate and channels.
+struct AacCore {
+    config: Vec<u8>,
+    sample_rate: u32,
+    channels: Channels,
+}
+
+/// Reads bits most significant first.
+struct Bits<'a> {
+    b: &'a [u8],
+    at: usize,
+}
+
+impl Bits<'_> {
+    fn take(&mut self, n: u32) -> Option<u32> {
+        let mut v = 0u32;
+        for _ in 0..n {
+            let byte = *self.b.get(self.at / 8)?;
+            v = v << 1 | u32::from(byte >> (7 - self.at % 8) & 1);
+            self.at += 1;
+        }
+        Some(v)
+    }
+}
+
+/// Writes bits most significant first, padding the last byte with zeros.
+#[derive(Default)]
+struct BitWriter {
+    out: Vec<u8>,
+    bits: usize,
+}
+
+impl BitWriter {
+    fn put(&mut self, v: u32, n: u32) {
+        for i in (0..n).rev() {
+            if self.bits.is_multiple_of(8) {
+                self.out.push(0);
+            }
+            if v >> i & 1 == 1 {
+                *self.out.last_mut().unwrap() |= 0x80 >> (self.bits % 8);
+            }
+            self.bits += 1;
+        }
+    }
+
+    fn finish(self) -> Vec<u8> {
+        self.out
+    }
+}
+
 struct Mp4Edit {
     skip: u64,
     media_timescale: u64,
@@ -755,6 +861,85 @@ mod tests {
         for rate in [8_000, 44_100, 768_000] {
             let d = decode(wav(rate, 4000)).unwrap();
             assert_eq!((d.sr, d.samples.len()), (rate, 4000));
+        }
+    }
+
+    #[test]
+    fn he_aac_configs_become_their_aac_lc_core() {
+        // HE-AAC: core 22.05 kHz stereo, output 44.1 kHz, core AAC-LC. -> AAC-LC 22.05 kHz stereo.
+        let core = aac_core_config(&[0x2B, 0x92, 0x08, 0x00]).unwrap();
+        assert_eq!((core.config, core.sample_rate, core.channels.count()), (vec![0x13, 0x90], 22_050, 2));
+        // HE-AAC v2 (PS): the core is mono.
+        let core = aac_core_config(&[0xEB, 0x8A, 0x08, 0x00]).unwrap();
+        assert_eq!((core.config, core.sample_rate, core.channels.count()), (vec![0x13, 0x88], 22_050, 1));
+        // An escaped core rate is written back as it was: 5 | 15 + 20000 | 2 | 4 | 2 | 000.
+        let mut w = BitWriter::default();
+        for (v, n) in [(5, 5), (15, 4), (20_000, 24), (2, 4), (4, 4), (2, 5), (0, 3)] {
+            w.put(v, n);
+        }
+        let core = aac_core_config(&w.finish()).unwrap();
+        let mut want = BitWriter::default();
+        for (v, n) in [(2, 5), (15, 4), (20_000, 24), (2, 4), (0, 3)] {
+            want.put(v, n);
+        }
+        assert_eq!((core.config, core.sample_rate), (want.finish(), 20_000));
+    }
+
+    #[test]
+    fn other_aac_configs_are_left_alone() {
+        for asc in [
+            &[0x13, 0x90][..],             // AAC-LC already
+            &[0x2B, 0x92, 0x08][..],       // HE-AAC cut short
+            &[0x2B, 0x92, 0x18, 0x00][..], // core is AAC Main, not LC
+            &[0x2B, 0x92, 0x08, 0x80][..], // core with 960-sample frames
+            &[0x2B, 0xB2, 0x08, 0x00][..], // 6 channels: more than symphonia decodes
+            &[][..],
+        ] {
+            assert!(aac_core_config(asc).is_none(), "{asc:02x?}");
+        }
+    }
+
+    #[test]
+    fn symphonia_decodes_the_core_of_an_he_aac_track() {
+        let mut params = AudioCodecParameters::new();
+        params.for_codec(CODEC_ID_AAC).with_sample_rate(44_100).with_extra_data(vec![0x2B, 0x92, 0x08, 0x00].into());
+        let make = |p: &AudioCodecParameters| {
+            symphonia::default::get_codecs().make_audio_decoder(p, &AudioDecoderOptions::default()).map(|_| ())
+        };
+        let e = make(&params).unwrap_err().to_string();
+        assert!(e.contains("too complex"), "{e}");
+        let core = aac_core_config(params.extra_data.as_deref().unwrap()).unwrap();
+        params.with_sample_rate(core.sample_rate).with_channels(core.channels).with_extra_data(core.config.into());
+        make(&params).unwrap();
+    }
+
+    /// 16-bit mono AIFF at 44.1 kHz of `pcm`.
+    fn aiff(pcm: &[i16]) -> Vec<u8> {
+        let data = 8 + 2 * pcm.len() as u32;
+        let mut b = b"FORM".to_vec();
+        b.extend_from_slice(&(4 + 26 + 8 + data).to_be_bytes());
+        b.extend_from_slice(b"AIFFCOMM");
+        b.extend_from_slice(&18u32.to_be_bytes());
+        b.extend_from_slice(&1u16.to_be_bytes());
+        b.extend_from_slice(&(pcm.len() as u32).to_be_bytes());
+        b.extend_from_slice(&16u16.to_be_bytes());
+        b.extend_from_slice(&[0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0]); // 44100 as an 80-bit float
+        b.extend_from_slice(b"SSND");
+        b.extend_from_slice(&data.to_be_bytes());
+        b.extend_from_slice(&[0; 8]);
+        for s in pcm {
+            b.extend_from_slice(&s.to_be_bytes());
+        }
+        b
+    }
+
+    #[test]
+    fn aiff_decodes() {
+        let pcm: Vec<i16> = (0..4410).map(|i| ((i as f32 * 0.05).sin() * 8000.0) as i16).collect();
+        let d = decode(aiff(&pcm)).unwrap();
+        assert_eq!((d.sr, d.samples.len()), (44_100, pcm.len()));
+        for (got, want) in d.samples.iter().zip(&pcm) {
+            assert!((got - *want as f32 / 32768.0).abs() < 1e-6);
         }
     }
 

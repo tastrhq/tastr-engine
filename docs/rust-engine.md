@@ -35,10 +35,11 @@ engine-rs/
                      engine as a library")
   src/grid.rs        the DJ beat grid: each tracked beat moved onto its attack (an energy-ratio onset function at
                      sample resolution), a line fitted through them, more anchors where the tempo changes
-  src/decode.rs      audio bytes -> mono f32 (symphonia: WAV, FLAC, MP3, AAC/M4A, Ogg Vorbis, and Opus in Ogg,
-                     WebM and Matroska through opus.rs), with the M4A edit list honoured (symphonia ignores
-                     it), and MP3s whose ID3v2 tag has a compressed frame read past the tag (symphonia 0.5
-                     refused them; 8 of FMA Keys' 695); decode_range (a stretch at the file's own rate and
+  src/decode.rs      audio bytes -> mono f32 (symphonia: WAV, AIFF, FLAC, MP3, AAC/M4A, Apple Lossless, Ogg Vorbis,
+                     and Opus in Ogg, WebM and Matroska through opus.rs), with the M4A edit list honoured
+                     (symphonia ignores it), HE-AAC read through its AAC-LC core (aac_core_config), and
+                     MP3s whose ID3v2 tag has a compressed frame read past the tag (symphonia 0.5 refused
+                     them; 8 of FMA Keys' 695); decode_range (a stretch at the file's own rate and
                      channels) and probe (rate, channels, length without decoding)
   src/opus.rs        Opus packets -> f32 at 48 kHz (the opus-decoder crate), with OpusHead's pre-skip and gain
   src/resample.rs    our own rational-ratio Kaiser-sinc resampler, shaped like soxr HQ

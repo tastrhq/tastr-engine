@@ -40,8 +40,8 @@ for c in &r.cues {
 }
 ```
 
-With the default `decode` feature, `tastr_engine::dj::analyze_file(bytes, &opts)` takes WAV, FLAC, MP3,
-AAC/M4A, Ogg Vorbis or Opus (Ogg, WebM) file bytes instead. `DjOptions::default().with_beats_per_bar(3)` sets the meter instead of
+With the default `decode` feature, `tastr_engine::dj::analyze_file(bytes, &opts)` takes WAV, AIFF, FLAC, MP3,
+AAC/M4A (HE-AAC through its AAC-LC core), Apple Lossless, Ogg Vorbis or Opus (Ogg, WebM) file bytes instead. `DjOptions::default().with_beats_per_bar(3)` sets the meter instead of
 detecting it. `DjOptions::default().with_grid(GridMode::Constant)` keeps one tempo and beat phase for the whole
 track, like a DJ program's normal analysis; the default, `GridMode::Auto`, does that for a steady track and adds an
 anchor where the tempo really changes.
