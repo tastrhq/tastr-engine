@@ -28,7 +28,7 @@ default = ["decode"]
 decode = ["dep:symphonia", "dep:opus-decoder"]
 
 [dependencies]
-symphonia = { optional = true, version = "0.6", default-features = false, features = ["wav", "pcm", "mp3", "flac", "ogg", "vorbis", "isomp4", "aac", "mkv", "id3v1", "id3v2", "ape"] }
+symphonia = { optional = true, version = "0.6", default-features = false, features = ["wav", "pcm", "mp3", "flac", "ogg", "vorbis", "isomp4", "aac", "alac", "aiff", "mkv", "id3v1", "id3v2", "ape"] }
 opus-decoder = { optional = true, version = "0.1.1" }
 rustfft = "6"
 libm = "0.2"

@@ -6,6 +6,13 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
 
 ## Unreleased
 
+- More files decode. An M4A whose header says HE-AAC or HE-AAC v2 outright (`mp4a.40.5`, `mp4a.40.29`; common
+  for small, low bit rate songs) used to fail with "aac too complex": it now decodes its plain AAC-LC core, as the
+  decoder already did when a file signals HE-AAC only inside the stream. symphonia has no SBR, so such a file is
+  analysed at half its output rate without the top octave (HE-AAC v2 in mono), and `probe` gives the core's rate
+  and channels. Apple Lossless (ALAC) in M4A and AIFF decode too (symphonia's `alac` and `aiff` features, same
+  licence). No stage version changes: files that decoded before give the same results.
+
 - The `core` stage (0.11.0) adds tempo-stability, constant-grid drift and tempo-change profiling in
   `extras["core.tempo_profile"]` and on `DjResult.tempo_profile` (`tempo_profile` in `tastr-engine dj` JSON).
   It estimates a local tempo curve every 3 s from 12 s windows clamped to 0.78–1.28x the global BPM (avoiding
