@@ -4,7 +4,7 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
-## Unreleased
+## 0.11.0
 
 - More files decode. An M4A whose header says HE-AAC or HE-AAC v2 outright (`mp4a.40.5`, `mp4a.40.29`; common
   for small, low bit rate songs) used to fail with "aac too complex": it now decodes its plain AAC-LC core, as the

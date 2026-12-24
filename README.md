@@ -12,13 +12,13 @@ version can break it:
 
 ```toml
 [dependencies]
-tastr-engine = "0.10"
+tastr-engine = "0.11"
 # If you decode audio yourself (ffmpeg, a DAW), leave out the built-in decoder:
-# tastr-engine = { version = "0.10", default-features = false }
+# tastr-engine = { version = "0.11", default-features = false }
 ```
 
 Each release is also a tag `v<version>` in this repository, so a git dependency pinned to one works too:
-`tastr-engine = { git = "https://github.com/TastrHq/tastr-engine", tag = "v0.10.0" }`. Needs Rust 1.88 or
+`tastr-engine = { git = "https://github.com/TastrHq/tastr-engine", tag = "v0.11.0" }`. Needs Rust 1.88 or
 newer.
 
 ```rust
