@@ -1,5 +1,5 @@
-//! Feel words: how a track moves, how fast it feels, how much energy it has and whether that energy holds
-//! steady (docs/feel.md). Rules over numbers the core and sections stages already measured, plus the accent
+//! Feel words: how a track moves, how fast it feels, how much energy it has and whether its loudness
+//! stays even (docs/feel.md). Rules over numbers the core and sections stages already measured, plus the accent
 //! pattern of the beat grid read from the onset envelope. Written to `extras["tags.feel"]`, apart from the vibe
 //! tags in `card.tags`.
 
@@ -312,6 +312,17 @@ fn pick3(x: f64, edges: (f64, f64), span: f64, words: [&str; 3]) -> (&str, f64) 
     (word, 0.5 + 0.5 * ramp(dist, 0.0, span))
 }
 
+/// Whether the loudness stays even or varies over the track, from its spread in dB: the word, its score (0.5 on the
+/// edge to 1) and the spread on a 0 to 1 scale. About loudness only, not swing in the beat.
+fn dynamics(spread_db: f64) -> (&'static str, f64, f64) {
+    let s = ramp(spread_db, 5.0, 10.0);
+    if s >= 0.5 {
+        ("varied", s, s)
+    } else {
+        ("even", 1.0 - s, s)
+    }
+}
+
 /// The feel words for a card, or None when the card has no tempo to read them from.
 pub fn feel(ctx: &Ctx, card: &Card) -> Option<Json> {
     let v = Inputs::of(ctx, card)?;
@@ -339,11 +350,10 @@ pub fn feel(ctx: &Ctx, card: &Card) -> Option<Json> {
     }
 
     if let Some(d) = v.loud_spread {
-        let s = ramp(d, 5.0, 10.0);
-        let (word, margin) = if s >= 0.5 { ("swinging", s - 0.5) } else { ("steady", 0.5 - s) };
+        let (word, score, spread) = dynamics(d);
         out.set(
-            "energy_shape",
-            Json::obj().with("tag", word).with("score", round_dec(0.5 + margin, 3)).with("swing", round_dec(s, 3)),
+            "dynamics",
+            Json::obj().with("tag", word).with("score", round_dec(score, 3)).with("spread", round_dec(spread, 3)),
         );
     }
     out.set("measured", measured(&v));
@@ -517,6 +527,14 @@ mod tests {
         v.bpm = 140.0;
         v.per_bar = 3;
         assert!(!v.is_half_time());
+    }
+
+    #[test]
+    fn dynamics_reads_the_loudness_spread() {
+        assert_eq!(dynamics(3.0), ("even", 1.0, 0.0));
+        assert_eq!(dynamics(7.4).0, "even");
+        assert_eq!(dynamics(7.5), ("varied", 0.5, 0.5));
+        assert_eq!(dynamics(12.0), ("varied", 1.0, 1.0));
     }
 
     #[test]

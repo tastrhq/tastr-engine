@@ -4,6 +4,13 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
+## Unreleased
+
+- The `tags` stage (0.4.0) renames a feel word in `extras["tags.feel"]`: `energy_shape` (`steady` or `swinging`, with
+  `swing`) is now `dynamics` (`even` or `varied`, with `spread`). It has always measured how much a track's loudness
+  rises and falls, and the old words read as timing. The scores and the edge between the words are unchanged. A
+  reader of `energy_shape` needs to read `dynamics` instead.
+
 ## 0.11.0
 
 - More files decode. An M4A whose header says HE-AAC or HE-AAC v2 outright (`mp4a.40.5`, `mp4a.40.29`; common
