@@ -105,6 +105,7 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
         let profile = crate::tempo_profile::analyze(&profile_beats, &ctx.onset, sr, HOP, bpm, duration);
         card.extras.set("core.tempo_profile", profile.to_json());
         card.tempo_profile = Some(profile);
+        set_grid(ctx, card, bpm, looped);
     }
     set_features(ctx, card, bpm, &beat_idx, &rms_db, duration, (stability, pulse_clarity));
     set_key(ctx, card);
@@ -230,6 +231,29 @@ fn set_tempo(
         .collect();
     card.extras.set("core.bpm_alternatives", vec![round_dec(bpm / 2.0, 2), round_dec(bpm * 2.0, 2)]);
     card.extras.set("core.downbeat_phase", phase);
+}
+
+/// The DJ beat grid (grid.rs) from the beats now on the card: `card.grid` and extras["core.grid"], neither when
+/// there are too few clear attacks.
+fn set_grid(ctx: &Ctx, card: &mut Card, bpm: f64, looped: bool) {
+    let c = &card.core;
+    let fitted = crate::grid::fit_with_profile(
+        &ctx.y,
+        ctx.sr,
+        &c.beat_times,
+        &c.downbeat_times,
+        c.beats_per_bar,
+        ctx.grid_mode,
+        card.tempo_profile.as_ref(),
+        Some(&ctx.onset),
+    );
+    if let Some(g) = &fitted {
+        // A loop's length and first sample give its grid exactly, so the card keeps that one: the attacks can only
+        // move it off the point where the loop repeats.
+        let stored = if looped { g.pinned_to_start(bpm) } else { g.clone() };
+        card.extras.set("core.grid", stored.stored_json(c.beats_per_bar));
+    }
+    card.grid = fitted;
 }
 
 /// The share of spectral power below 150 Hz.

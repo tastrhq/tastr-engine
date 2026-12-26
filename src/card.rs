@@ -76,6 +76,9 @@ pub struct Card {
     /// Tempo stability, constant-grid drift and tempo-change profile (tempo_profile.rs), also in
     /// extras["core.tempo_profile"].
     pub tempo_profile: Option<crate::tempo_profile::TempoProfile>,
+    /// The beat grid fitted to the attacks (grid.rs), None when there are too few clear ones. The card's JSON has it
+    /// in extras["core.grid"], where a loop keeps the exact grid its length gives.
+    pub grid: Option<crate::grid::Grid>,
     pub tags: Vec<(String, f64)>,
     pub suggestions: Vec<Suggestion>,
     /// name -> (times, values)

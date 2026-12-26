@@ -40,14 +40,15 @@ jobs:
           # What crates.io would get: the packaged files alone must build.
           cargo publish --dry-run --locked
       # Opus comes from a young decoder crate: check that the native and WebAssembly builds give the same bytes on
-      # Opus in Ogg and WebM made at test time (decoded stretches, the length and the whole card).
-      - name: Native and WebAssembly agree on Opus
+      # Opus in Ogg and WebM made at test time (decoded stretches, the length and the whole card), and on a track
+      # with a tempo change, whose stored beat grid has two anchors.
+      - name: Native and WebAssembly agree
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
           OPUS_FIXTURES: ${{ runner.temp }}/opus
         run: |
-          cargo test --release --locked --lib write_opus_fixtures -- --ignored
+          cargo test --release --locked --lib _fixture -- --ignored
           native=target/release/tastr-engine
           wasm=target/wasm32-unknown-unknown/release/tastr_engine.wasm
           out="$RUNNER_TEMP/parity"
@@ -56,6 +57,7 @@ jobs:
             "$native" card "$f" "$out/native.json" > /dev/null
             node run-wasm.mjs "$wasm" card "$f" "$out/wasm.json" > /dev/null
             cmp "$out/native.json" "$out/wasm.json"
+            grep -q '"core.grid"' "$out/native.json"
             # One stretch decoded from the start, one far enough in that the decoder seeks to it.
             for range in "1.5 7.25" "6.3 11.5"; do
               "$native" range "$f" $range "$out/native.f32" > /dev/null

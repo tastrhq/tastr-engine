@@ -6,6 +6,13 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
 
 ## Unreleased
 
+- The `core` stage (0.12.0) stores the DJ beat grid on the card, in `extras["core.grid"]`: `version` (1), `first_beat`,
+  `first_downbeat` (null without downbeats), `beats_per_bar`, `anchors` (`{time, bpm}`, one per tempo), `fit_ms` and
+  `beats_used`. It is the grid `dj` already returned, whose results are unchanged, except on a tightly cut loop
+  (`core.loop_bars`): there the card keeps the exact grid that the loop's length gives, with bar 1 at 0 s. A track with
+  too few clear attacks has no `core.grid`. The rest of the card is unchanged, and a card takes 1 to 2% longer. In
+  Rust, `Card` has a new field, `grid`.
+
 - The `tags` stage (0.4.0) renames a feel word in `extras["tags.feel"]`: `energy_shape` (`steady` or `swinging`, with
   `swing`) is now `dynamics` (`even` or `varied`, with `spread`). It has always measured how much a track's loudness
   rises and falls, and the old words read as timing. The scores and the edge between the words are unchanged. A

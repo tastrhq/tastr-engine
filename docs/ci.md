@@ -7,7 +7,8 @@
 `cargo publish --dry-run`, which checks that the files crates.io would get build on their own. A last step writes
 Opus files made at test time (Ogg and WebM, mono and stereo) and checks that the native program and the
 WebAssembly build (through `run-wasm.mjs`) give the same bytes on them: the card, two decoded stretches (one
-from the start, one far enough in to seek) and the length. Its job, `test`, is a required check on `main`.
+from the start, one far enough in to seek) and the length. It does the same with a WAV whose tempo changes, and
+checks that each of these cards has a stored beat grid (`core.grid`). Its job, `test`, is a required check on `main`.
 
 Run the same locally before pushing:
 
@@ -16,8 +17,8 @@ cargo build --release --locked
 cargo build --release --locked --lib --target wasm32-unknown-unknown
 cargo clippy --release --locked --all-targets -- -D warnings
 cargo test --release --locked --lib
-# The Opus parity step, as test.yml runs it:
-OPUS_FIXTURES=/tmp/opus cargo test --release --locked --lib write_opus_fixtures -- --ignored
+# The parity step, as test.yml runs it:
+OPUS_FIXTURES=/tmp/opus cargo test --release --locked --lib _fixture -- --ignored
 for f in /tmp/opus/*; do
   target/release/tastr-engine card "$f" native.json && node run-wasm.mjs \
     target/wasm32-unknown-unknown/release/tastr_engine.wasm card "$f" wasm.json && cmp native.json wasm.json

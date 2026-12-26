@@ -130,19 +130,7 @@ pub fn analyze_file(bytes: Vec<u8>, opts: &DjOptions) -> Result<DjResult, String
 pub fn analyze_mono(y: Vec<f32>, opts: &DjOptions) -> DjResult {
     let mut ctx = Ctx::with_bass(y, opts.beats_per_bar, false);
     ctx.grid_mode = opts.grid;
-    let card = stages::run_only(&mut ctx, &STAGES);
-    let c = &card.core;
-    let grid = crate::grid::fit_with_profile(
-        &ctx.y,
-        ctx.sr,
-        &c.beat_times,
-        &c.downbeat_times,
-        c.beats_per_bar,
-        opts.grid,
-        card.tempo_profile.as_ref(),
-        Some(&ctx.onset),
-    );
-    from_card(card, grid)
+    from_card(stages::run_only(&mut ctx, &STAGES))
 }
 
 /// The cues moved onto the grid: each to the nearest grid beat of the tempo stretch it falls in (the last anchor
@@ -160,7 +148,7 @@ fn on_grid(mut cues: Vec<Cue>, grid: Option<&Grid>) -> Vec<Cue> {
     cues
 }
 
-fn from_card(card: Card, grid: Option<Grid>) -> DjResult {
+fn from_card(card: Card) -> DjResult {
     let alternatives = match card.extras.get("core.bpm_alternatives") {
         Some(Json::Arr(v)) => v.iter().filter_map(|j| if let Json::Num(n) = j { Some(*n) } else { None }).collect(),
         _ => Vec::new(),
@@ -178,9 +166,9 @@ fn from_card(card: Card, grid: Option<Grid>) -> DjResult {
         meter_set: c.meter_set,
         key: c.key,
         sections: card.sections,
-        cues: on_grid(card.cues, grid.as_ref()),
+        cues: on_grid(card.cues, card.grid.as_ref()),
         loudness_db: c.loudness_db,
-        grid,
+        grid: card.grid,
         tempo_profile: card.tempo_profile,
         energy: c.energy,
         tags: card.tags,
@@ -232,24 +220,13 @@ impl DjResult {
                 ),
             )
             .with("beat_times", self.beat_times.clone())
-            .with("grid", self.grid.as_ref().map_or(Json::Null, grid_json))
+            .with("grid", self.grid.as_ref().map_or(Json::Null, Grid::json))
             .with("tempo_profile", self.tempo_profile.as_ref().map_or(Json::Null, TempoProfile::to_json))
             .with("downbeat_times", self.downbeat_times.clone())
             .with("sections", Json::Arr(sections))
             .with("cues", Json::Arr(self.cues.iter().map(Cue::json).collect()))
             .with("errors", Json::Obj(self.errors.iter().map(|(k, m)| (k.clone(), Json::from(m.clone()))).collect()))
     }
-}
-
-fn grid_json(g: &Grid) -> Json {
-    let anchors: Vec<Json> = g.anchors.iter().map(|a| Json::obj().with("time", a.time).with("bpm", a.bpm)).collect();
-    Json::obj()
-        .with("bpm", g.bpm)
-        .with("first_beat", g.first_beat)
-        .with("first_downbeat", g.first_downbeat)
-        .with("anchors", Json::Arr(anchors))
-        .with("fit_ms", g.fit_ms)
-        .with("beats_used", g.beats_used)
 }
 
 #[cfg(test)]
@@ -652,5 +629,85 @@ mod tests {
         assert_eq!(tp_sync.kind, "steady", "{tp_sync:?}");
         assert!(tp_sync.max_drift_ms < 15.0, "{tp_sync:?}");
         assert_eq!(r_sync.grid.as_ref().unwrap().anchors.len(), 1);
+    }
+
+    /// The grid as the card stores it.
+    fn stored(card: &Card) -> String {
+        let mut s = String::new();
+        if let Some(g) = card.extras.get("core.grid") {
+            g.write(&mut s);
+        }
+        s
+    }
+
+    #[test]
+    fn the_card_stores_the_grid_the_dj_result_has() {
+        let p = 60.0 / 124.0;
+        let steady: Vec<f64> = (0..).map(|k| 0.31 + k as f64 * p).take_while(|&t| t < 44.0).collect();
+        for y in [synth_beats_mono(&steady, &[], 45.0), tempo_change()] {
+            let card = crate::analyze(y.clone(), Some(4), None);
+            let r = analyze_mono(y, &DjOptions::default().with_beats_per_bar(4));
+            let g = r.grid.as_ref().unwrap();
+            assert_eq!(card.grid.as_ref(), Some(g));
+            let mut want = String::new();
+            g.stored_json(4).write(&mut want);
+            assert_eq!(stored(&card), want);
+            assert!(want.starts_with("{\"version\": 1, \"first_beat\": "), "{want}");
+        }
+    }
+
+    #[test]
+    fn a_loop_stores_its_exact_grid() {
+        // Four bars at 124 cut to the sample, every hit 12 ms late: the attacks would move the grid off the loop point.
+        let p = 60.0 / 124.0;
+        let beats: Vec<f64> = (0..16).map(|k| 0.012 + k as f64 * p).collect();
+        let card = crate::analyze(synth_beats_mono(&beats, &[], 16.0 * p), Some(4), None);
+        assert!(card.extras.get("core.loop_bars").is_some());
+        assert!(card.grid.as_ref().unwrap().first_beat > 0.008, "{:?}", card.grid);
+        let s = stored(&card);
+        assert!(s.contains("\"first_beat\": 0.0, \"first_downbeat\": 0.0,"), "{s}");
+        assert!(s.contains("\"anchors\": [{\"time\": 0.0, \"bpm\": 124.0}]"), "{s}");
+    }
+
+    #[test]
+    fn no_grid_is_stored_without_clear_attacks() {
+        let n = SR as usize * 15;
+        let tone = |i: usize| (0.2 * (std::f64::consts::TAU * 220.0 * i as f64 / SR as f64).sin()) as f32;
+        for y in [vec![0.0; n], (0..n).map(tone).collect()] {
+            let card = crate::analyze(y, None, None);
+            assert!(card.grid.is_none() && card.extras.get("core.grid").is_none(), "{:?}", card.grid);
+        }
+    }
+
+    /// 120 BPM for 70 s, then 126 to 110 s.
+    fn tempo_change() -> Vec<f32> {
+        let (mut beats, mut t) = (Vec::new(), 0.25);
+        while t < 109.0 {
+            beats.push(t);
+            t += 60.0 / if t < 70.0 { 120.0 } else { 126.0 };
+        }
+        synth_beats_mono(&beats, &[], 110.0)
+    }
+
+    /// A track whose stored grid has two anchors, as 16-bit WAV, for the native and WebAssembly comparison
+    /// (.github/workflows/test.yml).
+    #[test]
+    #[ignore]
+    fn write_tempo_change_fixture() {
+        let dir = std::env::var("OPUS_FIXTURES").expect("OPUS_FIXTURES");
+        std::fs::create_dir_all(&dir).unwrap();
+        let data: Vec<u8> = tempo_change().iter().flat_map(|v| ((v * 32767.0) as i16).to_le_bytes()).collect();
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data.len() as u32).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1, 0, 1, 0]); // PCM, mono
+        wav.extend(SR.to_le_bytes());
+        wav.extend((2 * SR).to_le_bytes());
+        wav.extend([2, 0, 16, 0]);
+        wav.extend(b"data");
+        wav.extend((data.len() as u32).to_le_bytes());
+        wav.extend(data);
+        std::fs::write(format!("{dir}/tempo-change.wav"), wav).unwrap();
     }
 }
