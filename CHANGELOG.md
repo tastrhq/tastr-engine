@@ -4,7 +4,7 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
-## Unreleased
+## 0.12.0
 
 - The `core` stage (0.12.0) stores the DJ beat grid on the card, in `extras["core.grid"]`: `version` (1), `first_beat`,
   `first_downbeat` (null without downbeats), `beats_per_bar`, `anchors` (`{time, bpm}`, one per tempo), `fit_ms` and

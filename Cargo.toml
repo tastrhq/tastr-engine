@@ -1,6 +1,6 @@
 [package]
 name = "tastr-engine"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 license = "MIT"
 description = "Tastr's music analysis engine: BPM, beats, downbeats, meter, key, sections and more, in pure Rust (native and WebAssembly)."
