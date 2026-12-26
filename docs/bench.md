@@ -730,7 +730,7 @@ MDB 22 s, stemgmd-mix 27 s (100 grooves), synth 9 s.
 ## DJ beat grid
 
 `engine-rs/src/grid.rs` (2026-11-21, crate 0.6.0) turns the tracker's beats into a DJ grid for the library API
-(`dj.rs`, `tastr-engine dj`); cards are unchanged. Every dataset with beat labels scores it next to the tracker
+(`dj.rs`, `tastr-engine dj`); since core 0.12.0 the card stores it too ([below](#the-grid-on-the-card)). Every dataset with beat labels scores it next to the tracker
 (`tracker_*` and `grid_*` in [What gets scored](#what-gets-scored)).
 
 - **Why:** the tracker's beats sit on 23 ms frames and run early: the onset envelope's 93 ms windows peak before
@@ -776,6 +776,43 @@ error of the beats matched within 70 ms.
   with the BPM right, which looks like a label offset on that album rather than a beat problem. Full-length
   tracks, GTZAN (only spectrograms in the bucket, no audio) and electronic music with beat labels are not
   measured yet.
+
+### The grid on the card
+
+Since core 0.12.0 (2026-12-26) the core stage fits the grid and stores it in `extras["core.grid"]`; `dj` returns that
+same fit, so it runs once.
+
+| Field | What |
+|---|---|
+| `version` | 1. A reader that meets a version it doesn't know should use `beat_times` instead |
+| `first_beat` | the earliest grid beat at or after 0 s, to 0.1 ms |
+| `first_downbeat` | the earliest grid downbeat, null without downbeats |
+| `beats_per_bar` | the meter the grid was fitted with |
+| `anchors` | `[{time, bpm}]`, one per tempo; the first is at `first_beat`. Beats run on from an anchor at 60 / `bpm` until the next |
+| `fit_ms` | how far the attacks used sit from the grid (root mean square) |
+| `beats_used` | how many tracked beats found an attack that the fit kept |
+
+There is no `core.grid` when there are too few clear attacks. On a tightly cut loop (`core.loop_bars`) the card keeps
+the grid its length gives, exact and with bar 1 at 0 s, where `dj` returns the fitted one: on a four-bar loop whose hits
+all come 12 ms late, the fit would put bar 1 13 ms after the loop point. `fit_ms` and `beats_used` are the fit's there.
+
+Checked on 22 made-up tracks (steady, a late first beat, swung hats, 3/4, tempo changes, drifting, loops, no beat):
+`dj` prints the same bytes as before, with and without `--constant`, and the rest of each card is the same. Distance of
+the known hits from the nearest beat, middle and worst, leaving out hits at either end that the tracker has no beat for:
+
+| Track | `beat_times` | `core.grid` |
+|---|---|---|
+| Steady, late start, swung hats, 3/4 (10 tracks) | 21 ms, 33 ms | 1.1 ms, 1.1 ms |
+| One or two tempo changes (2 tracks) | 21 ms, 33 ms | 1.1 ms, 52 ms, on the beat where the tempo changes |
+| Played by hand at a steady 118 (6 ms spread) | 21 ms, 39 ms | 3.7 ms, 22 ms |
+| Tempo wandering 1.2% either way (14 anchors) | 23 ms, 45 ms | 2.2 ms, 11 ms |
+| Speeding up from 118 to 124 (16 anchors) | 22 ms, 33 ms | 0.9 ms, 5 ms |
+| Speeding up from 120 to 120.6 | 51 ms, 75 ms | 27 ms, 86 ms |
+
+The last one is still open: the core stage reads so slow a drift as steady and lays even beats up to 75 ms off the hits,
+further than the fit looks for them. Only 220 of its 301 beats were used, which gives it away.
+
+It costs about 0.2 s on a six-minute track (10.8 s instead of 10.6 s for the whole card, one core).
 
 ### One phase through a steady track (2026-11-22, core 0.8.0)
 

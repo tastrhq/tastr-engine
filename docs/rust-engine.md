@@ -34,7 +34,8 @@ engine-rs/
                      interleaved PCM or a file, running only the core and sections stages (see "Using the
                      engine as a library")
   src/grid.rs        the DJ beat grid: each tracked beat moved onto its attack (an energy-ratio onset function at
-                     sample resolution), a line fitted through them, more anchors where the tempo changes
+                     sample resolution), a line fitted through them, more anchors where the tempo changes; the core
+                     stage runs it and stores it in extras["core.grid"]
   src/decode.rs      audio bytes -> mono f32 (symphonia: WAV, AIFF, FLAC, MP3, AAC/M4A, Apple Lossless, Ogg Vorbis,
                      and Opus in Ogg, WebM and Matroska through opus.rs), with the M4A edit list honoured
                      (symphonia ignores it), HE-AAC read through its AAC-LC core (aac_core_config), and
@@ -120,7 +121,8 @@ licence notes.
   alternatives, every beat and downbeat, the meter, the key (with Camelot and how likely it is right), the
   sections and the loudness, and since 0.6.0 `grid`, the DJ beat grid: BPM to three decimals, the first beat
   and first downbeat to a tenth of a millisecond, an anchor per tempo and how well the attacks fit it
-  (`grid.rs`; [bench.md, DJ beat grid](bench.md#dj-beat-grid)), and suggested cue points. The tracker's answers
+  (`grid.rs`; [bench.md, DJ beat grid](bench.md#dj-beat-grid)), and suggested cue points. The card stores the same grid
+  ([bench.md, The grid on the card](bench.md#the-grid-on-the-card)). The tracker's answers
   are the card's own for the same audio (a unit test checks). The struct is `#[non_exhaustive]`, so later
   versions can add fields without breaking callers.
 - **Cue points** (`cues`, since 0.6.0; `src/cues.rs`): up to 16, each on a downbeat with its bar number, a kind

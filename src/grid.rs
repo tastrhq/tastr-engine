@@ -10,6 +10,7 @@
 //! a zero-phase low-passed copy (kicks). For an attack starting at `t*` both windows are symmetric about `t*`,
 //! so the peak lands on the attack itself rather than a window's length before or after it.
 
+use crate::json::Json;
 use crate::np::round_dec;
 
 /// Energy windows either side of a sample, in seconds.
@@ -81,6 +82,52 @@ pub struct Grid {
     pub fit_ms: f64,
     /// How many beats found an attack and fed the fit.
     pub beats_used: usize,
+}
+
+/// The version of the grid as a card stores it (`Grid::stored_json`). It goes up when a field changes its meaning.
+pub const STORED_VERSION: i64 = 1;
+
+impl Grid {
+    fn anchors_json(&self) -> Json {
+        Json::Arr(self.anchors.iter().map(|a| Json::obj().with("time", a.time).with("bpm", a.bpm)).collect())
+    }
+
+    /// The grid as `tastr-engine dj` prints it.
+    pub fn json(&self) -> Json {
+        Json::obj()
+            .with("bpm", self.bpm)
+            .with("first_beat", self.first_beat)
+            .with("first_downbeat", self.first_downbeat)
+            .with("anchors", self.anchors_json())
+            .with("fit_ms", self.fit_ms)
+            .with("beats_used", self.beats_used)
+    }
+
+    /// The grid as the card stores it in extras["core.grid"], with a version and the meter it was fitted with, so
+    /// it can be read on its own.
+    pub fn stored_json(&self, beats_per_bar: i64) -> Json {
+        Json::obj()
+            .with("version", STORED_VERSION)
+            .with("first_beat", self.first_beat)
+            .with("first_downbeat", self.first_downbeat)
+            .with("beats_per_bar", beats_per_bar)
+            .with("anchors", self.anchors_json())
+            .with("fit_ms", self.fit_ms)
+            .with("beats_used", self.beats_used)
+    }
+
+    /// One even grid at `bpm` whose bar 1 is the first sample, for a loop. `fit_ms` and `beats_used` stay those of the
+    /// line fitted through the attacks.
+    pub fn pinned_to_start(&self, bpm: f64) -> Grid {
+        let bpm = round_dec(bpm, 3);
+        Grid {
+            bpm,
+            first_beat: 0.0,
+            first_downbeat: Some(0.0),
+            anchors: vec![Anchor { time: 0.0, bpm }],
+            ..self.clone()
+        }
+    }
 }
 
 /// A grid from mono audio `y` at `sr` Hz and the tracker's beats and downbeats (seconds). None when there are
