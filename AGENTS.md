@@ -17,6 +17,10 @@ separate repository and pins one commit of this one. Only engine code, its docs 
 
 - Open every pull request against `main`. Pull requests auto-merge once `test` and `codex-review` pass
   ([docs/ci.md](docs/ci.md)). Add the `hold` label when one must wait for the owner.
+- A review that seems hung gets one nudge, then goes to the owner. Codex usually reviews within about 2 minutes. If
+  a review you are waiting on hasn't come 15 minutes after the push or the request, comment once on the pull request
+  to ask again (`@codex review` for Codex). If it still hasn't come 15 minutes after that, tell the owner which pull
+  request and reviewer it is, and don't ask the reviewer again.
 - Run the checks in [docs/ci.md](docs/ci.md#the-tests-workflow) before pushing. Never skip, weaken or delete a
   test to get a green run.
 - Never commit secrets, keys, tokens or real people's emails. When you add, remove or rename a secret, update
