@@ -67,6 +67,22 @@ const MIN_SWITCH_STEP2_SHARE: f64 = 0.60;
 /// Minimum fraction of all curve samples sitting close to their assigned plateau BPM.
 const MIN_PLATEAU_INLIER_SHARE: f64 = 0.80;
 
+/// One in this many of a plateau's samples may be odd (a fill, a window over the track's silent tail).
+const ODD_SAMPLE_EVERY: usize = 8;
+/// Most unsteady samples between two plateaus that count as the change (5 x 3 s), and the fewest samples a plateau
+/// needs on either side of one.
+const MAX_TRANSITION_SAMPLES: usize = 5;
+const MIN_TRANSITION_SIDE: usize = 6;
+/// Steadiness (`Envelope::steadiness`) below which a plateau's attacks wander off an even beat, as live playing does.
+const MIN_PLATEAU_STEADINESS: f64 = 0.6;
+/// Two parts are one tempo when either's fits the other's music at least this well next to the other's own. Tempos that
+/// really differ reach about 0.35, and one read two ways at least 0.9.
+const SHARED_TEMPO: f64 = 0.6;
+/// How far from a plateau's curve tempo `Envelope::line` looks for the tempo that fits its attacks best.
+const LINE_SPAN: f64 = 0.01;
+/// How much stronger the kick must be on the beat than half a beat away to say which is which.
+const KICK_LEAD: f64 = 1.25;
+
 /// Ramp thresholds: gradual monotonic shift >= 3 BPM over >= 20 s without a sharp step.
 const MIN_RAMP_S: f64 = 20.0;
 const MIN_RAMP_BPM: f64 = 3.0;
@@ -155,6 +171,29 @@ impl TempoProfile {
     }
 }
 
+impl TempoProfile {
+    /// Takes the changes' times and tempos from the grid fitted to them, so the two never disagree. `anchors`: (time,
+    /// BPM), one per plateau; anything else leaves the profile alone.
+    pub(crate) fn follow_grid(&mut self, anchors: &[(f64, f64)]) {
+        if anchors.len() != self.plateaus.len() || self.changes.len() + 1 != anchors.len() {
+            return;
+        }
+        for (i, &(time, bpm)) in anchors.iter().enumerate() {
+            let (time, bpm) = (round_dec(time, 1), round_dec(bpm, 1));
+            self.plateaus[i].bpm = bpm;
+            if i > 0 {
+                self.plateaus[i].start_s = time;
+                self.plateaus[i - 1].end_s = time;
+                self.changes[i - 1].at_s = time;
+                self.changes[i - 1].to_bpm = bpm;
+            }
+            if let Some(c) = self.changes.get_mut(i) {
+                c.from_bpm = bpm;
+            }
+        }
+    }
+}
+
 /// Computes the tempo profile from tracked beat times (seconds), the onset envelope at `sr / hop` fps,
 /// the global BPM and the track duration (seconds).
 ///
@@ -213,7 +252,8 @@ pub fn analyze(beats: &[f64], onset: &[f32], sr: f64, hop: usize, global_bpm: f6
     };
 
     // 1. Check for sustained discrete plateaus (switch / set).
-    if let Some((plateaus, changes)) = detect_plateaus(&smooth, beats, duration) {
+    let env = (!onset.is_empty() && sr > 0.0 && hop > 0).then(|| Envelope { onset, fps: sr / hop as f64 });
+    if let Some((plateaus, changes)) = detect_plateaus(&smooth, beats, duration, env) {
         let kind = if changes.len() == 1 { "switch" } else { "set" };
         return TempoProfile {
             kind,
@@ -508,14 +548,178 @@ fn interior(a: usize, b: usize, total: usize) -> (usize, usize) {
     (left, right)
 }
 
+/// The interior of segment `[a..b)` without its oddest samples (one in ODD_SAMPLE_EVERY), furthest from the median first.
+fn trimmed(y: &[f64], a: usize, b: usize) -> Vec<f64> {
+    let (la, rb) = interior(a, b, y.len());
+    let mut v = y[la..rb].to_vec();
+    let mid = median(&v);
+    v.sort_by(|p, q| (p - mid).abs().total_cmp(&(q - mid).abs()));
+    v.truncate(v.len() - v.len() / ODD_SAMPLE_EVERY);
+    v
+}
+
+/// The onset envelope and its frames per second.
+#[derive(Clone, Copy)]
+pub(crate) struct Envelope<'a> {
+    pub onset: &'a [f32],
+    pub fps: f64,
+}
+
+impl Envelope<'_> {
+    /// (time, strength above the mean) of each frame between two times.
+    fn hits(&self, from: f64, to: f64) -> Vec<(f64, f64)> {
+        let a = (libm::ceil(from * self.fps).max(0.0) as usize).min(self.onset.len());
+        let b = (libm::floor(to * self.fps).max(0.0) as usize).clamp(a, self.onset.len());
+        let seg = &self.onset[a..b];
+        let mean = seg.iter().map(|&v| v as f64).sum::<f64>() / seg.len().max(1) as f64;
+        seg.iter()
+            .enumerate()
+            .map(|(i, &v)| ((a + i) as f64 / self.fps, (v as f64 - mean).max(0.0)))
+            .filter(|h| h.1 > 0.0)
+            .collect()
+    }
+
+    /// The even beat near `bpm` that fits the attacks between two times best: (beats per second, time of one beat).
+    pub(crate) fn line(&self, from: f64, to: f64, bpm: f64) -> (f64, f64) {
+        let hits = self.hits(from, to);
+        let f0 = bpm / 60.0;
+        // Steps of an eighth of a beat over the whole stretch.
+        let steps = libm::ceil(LINE_SPAN * f0 * 8.0 * (to - from).max(1.0)) as i64;
+        let mut best = (f0, 0.0, f64::NEG_INFINITY);
+        for k in -steps..=steps {
+            let f = f0 * (1.0 + LINE_SPAN * k as f64 / steps as f64);
+            let (c, s) = beat_sum(&hits, f);
+            let (c2, s2) = beat_sum(&hits, 2.0 * f);
+            let fit = libm::hypot(c, s) + 0.5 * libm::hypot(c2, s2);
+            if fit > best.2 {
+                best = (f, libm::atan2(s, c) / (2.0 * core::f64::consts::PI * f), fit);
+            }
+        }
+        (best.0, best.1)
+    }
+
+    /// `beat`, or half a beat after it when the stretch's beats fall there: loud off-beats pull `line` onto themselves.
+    /// The kick decides (`low`, the low band's flux on the same frames) when it is clearly stronger on one of the two,
+    /// and the beat tracker otherwise.
+    pub(crate) fn on_the_beat(&self, from: f64, to: f64, f: f64, beat: f64, low: &[f32]) -> f64 {
+        let a = (libm::floor(from.max(0.0) * self.fps) as usize).min(self.onset.len());
+        let b = (libm::ceil(to.max(0.0) * self.fps) as usize).clamp(a, self.onset.len());
+        let half = 0.5 / f;
+        let kick = |shift: f64| {
+            let k0 = libm::ceil((from - beat - shift) * f) as i64;
+            let frames = (k0..).map(|k| (beat + shift + k as f64 / f) * self.fps).take_while(|&x| x < b as f64);
+            let hits: Vec<f64> = frames
+                .map(|x| libm::round(x).max(0.0) as usize)
+                .map(|k| {
+                    low[k.saturating_sub(1).min(low.len())..(k + 2).min(low.len())].iter().fold(0.0, |m, &v| v.max(m))
+                })
+                .map(|v| v as f64)
+                .collect();
+            hits.iter().sum::<f64>() / hits.len().max(1) as f64
+        };
+        let sr = self.fps * crate::spectral::HOP as f64;
+        let (_, tracked) = crate::rhythm::beat_track(&self.onset[a..b], sr, crate::spectral::HOP, Some(60.0 * f));
+        let far = |shift: f64| -> f64 {
+            tracked.iter().map(|&k| wrap_phase((a + k) as f64 / self.fps - beat - shift, 1.0 / f).abs()).sum()
+        };
+        // Halves first: the nearer of a beat and its half to the tracker's, moved a quarter when that is nearer still.
+        let quarter = 0.5 * half;
+        let mut shift = 0.0;
+        for s in [half, quarter, half + quarter] {
+            if far(s) < far(shift) {
+                shift = s;
+            }
+        }
+        // The hats between the beats can pull `line` some way off them: the tracker's beats put it back.
+        let off: Vec<f64> =
+            tracked.iter().map(|&k| wrap_phase((a + k) as f64 / self.fps - beat - shift, 1.0 / f)).collect();
+        let near: Vec<f64> = off.into_iter().filter(|x| x.abs() <= quarter).collect();
+        if !near.is_empty() {
+            shift += median(&near);
+        }
+        let other = if shift < half { shift + half } else { shift - half };
+        if kick(other) > KICK_LEAD * kick(shift) {
+            shift = other;
+        }
+        beat + shift
+    }
+
+    /// How much of the attacks' strength falls on `f` beats per second, their halves and their quarters.
+    fn comb(&self, from: f64, to: f64, f: f64) -> f64 {
+        let hits = self.hits(from, to);
+        let on = |n: f64| {
+            let (c, s) = beat_sum(&hits, n * f);
+            libm::hypot(c, s)
+        };
+        (on(1.0) + on(2.0) + on(4.0)) / hits.iter().map(|h| h.1).sum::<f64>().max(1e-9)
+    }
+
+    /// How well one even beat fits the attacks from `from` to `to`, against even beats fitted to 12 s at a time: near 1
+    /// for music made to a click, low when the beat wanders. 1 for a stretch too short to tell.
+    fn steadiness(&self, from: f64, to: f64, bpm: f64) -> f64 {
+        let fit = |a: f64, b: f64, f: f64| {
+            let hits = self.hits(a, b);
+            let (c, s) = beat_sum(&hits, f);
+            libm::hypot(c, s) / hits.iter().map(|h| h.1).sum::<f64>().max(1e-9)
+        };
+        let mut local = Vec::new();
+        let mut t = from;
+        while t + TEMPO_WIN_S <= to {
+            local.push(fit(t, t + TEMPO_WIN_S, self.line(t, t + TEMPO_WIN_S, bpm).0));
+            t += 0.5 * TEMPO_WIN_S;
+        }
+        if local.is_empty() {
+            return 1.0;
+        }
+        fit(from, to, self.line(from, to, bpm).0) / crate::np::mean(&local).max(1e-9)
+    }
+
+    /// The time of the first beat of the new tempo, to a frame or two: the split where the attacks before it fit the
+    /// old tempo's beat best and the ones after it the new tempo's. `cut` is where the tempo curve changes, and
+    /// `left`..`right` the two parts.
+    fn switch_time(&self, cut: (f64, f64), left: f64, right: f64, left_bpm: f64, right_bpm: f64) -> f64 {
+        let (fl, pl) = self.line((cut.0 - 30.0).max(left), (cut.0 - 5.0).max(left + 6.0), left_bpm);
+        let (fr, pr) = self.line((cut.1 + 5.0).min(right - 6.0), (cut.1 + 30.0).min(right), right_bpm);
+        let hits = self.hits((cut.0 - 8.0).max(left), (cut.1 + 8.0).min(right));
+        // 1 on a beat, about 0 on a half beat, less in between.
+        let fit = |t: f64, f: f64, beat: f64| {
+            let x = 2.0 * core::f64::consts::PI * f * (t - beat);
+            0.6 * libm::cos(x) + 0.4 * libm::cos(2.0 * x)
+        };
+        let mut score: f64 = 0.0;
+        let (mut best, mut at) = (0.0, 0);
+        for (i, &(t, w)) in hits.iter().enumerate() {
+            score += w * (fit(t, fl, pl) - fit(t, fr, pr));
+            if score > best {
+                (best, at) = (score, i + 1);
+            }
+        }
+        let split = hits.get(at).map_or(cut.1, |h| h.0);
+        pr + libm::ceil((split - pr) * fr - 0.25) / fr
+    }
+}
+
+/// The attacks' sum of phases against `f` beats per second.
+fn beat_sum(hits: &[(f64, f64)], f: f64) -> (f64, f64) {
+    let w = 2.0 * core::f64::consts::PI * f;
+    hits.iter().fold((0.0, 0.0), |(c, s), &(t, a)| (c + a * libm::cos(w * t), s + a * libm::sin(w * t)))
+}
+
 /// Optimal piecewise-constant segmentation of `pts` into sustained steady plateaus (switch / set).
 /// Returns `(plateaus, changes)` when >= 2 verified steady plateaus exist, or `None` otherwise.
-fn detect_plateaus(pts: &[(f64, f64)], beats: &[f64], duration: f64) -> Option<(Vec<TempoPlateau>, Vec<TempoChange>)> {
+///
+/// `env` is the onset envelope, None when only the beats are known.
+fn detect_plateaus(
+    pts: &[(f64, f64)],
+    beats: &[f64],
+    duration: f64,
+    env: Option<Envelope>,
+) -> Option<(Vec<TempoPlateau>, Vec<TempoChange>)> {
     let m = pts.len();
     if m < 2 * MIN_PLATEAU_SAMPLES {
         return None;
     }
-    let y: Vec<f64> = pts.iter().map(|p| p.1).collect();
+    let mut y: Vec<f64> = pts.iter().map(|p| p.1).collect();
 
     // Prefix sums for O(1) segment SSE.
     let mut sum = vec![0.0; m + 1];
@@ -602,18 +806,71 @@ fn detect_plateaus(pts: &[(f64, f64)], beats: &[f64], duration: f64) -> Option<(
         }
     }
 
-    let bpms: Vec<f64> = segs
-        .iter()
-        .map(|&(a, b)| {
-            let (la, rb) = interior(a, b, m);
-            median(&y[la..rb])
-        })
-        .collect();
+    // Between two steady parts the 12 s windows can hear both tempos, or no beat at all: up to
+    // MAX_TRANSITION_SAMPLES unsteady samples there are the change itself, not a plateau of their own.
+    // `cuts`: for each change, the times of the last sample before it and the first one after it.
+    let mut cuts: Vec<(f64, f64)> = segs.windows(2).map(|w| (pts[w[0].1 - 1].0, pts[w[1].0].0)).collect();
+    let mut k = 1;
+    while k + 1 < segs.len() {
+        let len = |s: (usize, usize)| s.1 - s.0;
+        let (a, b) = segs[k];
+        if len(segs[k]) <= MAX_TRANSITION_SAMPLES
+            && std(&trimmed(&y, a, b)) > MAX_PLATEAU_STD_BPM
+            && len(segs[k - 1]) >= MIN_TRANSITION_SIDE
+            && len(segs[k + 1]) >= MIN_TRANSITION_SIDE
+        {
+            cuts[k - 1].1 = cuts[k].1;
+            cuts.remove(k);
+            segs.remove(k);
+        } else {
+            k += 1;
+        }
+    }
+    if segs.len() < 2 {
+        return None;
+    }
+
+    // A rhythm that leans on dotted notes can read at 5/4, 6/5 or 3/2 of its tempo for a while. Where one of two
+    // neighbours' tempos fits the music of both, nothing changed: both are that tempo.
+    if let Some(env) = env {
+        let mut k = 0;
+        while k + 1 < segs.len() {
+            let bpm = |s: (usize, usize)| median(&trimmed(&y, s.0, s.1));
+            let left = (if k == 0 { 0.0 } else { cuts[k - 1].1 }, cuts[k].0);
+            let right = (cuts[k].1, cuts.get(k + 1).map_or(duration, |c| c.0));
+            let (l, r) = (bpm(segs[k]), bpm(segs[k + 1]));
+            let (fl, fr) = (env.line(left.0, left.1, l).0, env.line(right.0, right.1, r).0);
+            let on_right = env.comb(right.0, right.1, fl) / env.comb(right.0, right.1, fr).max(1e-9);
+            let on_left = env.comb(left.0, left.1, fr) / env.comb(left.0, left.1, fl).max(1e-9);
+            if on_right.max(on_left) < SHARED_TEMPO {
+                k += 1;
+                continue;
+            }
+            let (keep, drop, at) = if on_right >= on_left { (l, r, segs[k + 1]) } else { (r, l, segs[k]) };
+            for v in &mut y[at.0..at.1] {
+                *v *= keep / drop;
+            }
+            for v in &mut y[segs[k].1..segs[k + 1].0] {
+                *v = keep;
+            }
+            segs[k].1 = segs[k + 1].1;
+            segs.remove(k + 1);
+            cuts.remove(k);
+            k = k.saturating_sub(1);
+        }
+        if segs.len() < 2 {
+            return None;
+        }
+    }
+
+    let bpms: Vec<f64> = segs.iter().map(|&(a, b)| median(&trimmed(&y, a, b))).collect();
+    if bpms.windows(2).any(|w| !is_significant_jump(w[0], w[1])) {
+        return None;
+    }
 
     // Validate V1: each plateau's interior is flat (not a chopped ramp or oscillating wave).
     for (idx, &(a, b)) in segs.iter().enumerate() {
-        let (la, rb) = interior(a, b, m);
-        let slice = &y[la..rb];
+        let slice = &trimmed(&y, a, b)[..];
         let sd = std(slice);
         let max_sd = MAX_PLATEAU_STD_BPM.max(0.01 * bpms[idx]);
         if sd > max_sd {
@@ -656,7 +913,11 @@ fn detect_plateaus(pts: &[(f64, f64)], beats: &[f64], duration: f64) -> Option<(
         if trans_s > MAX_SWITCH_TRANSITION_S {
             return None;
         }
-        // Check that the curve actually steps sharply near the cut (not a smooth sine wave or ramp).
+        // Check that the curve actually steps sharply near the cut (not a smooth sine wave or ramp). Across a
+        // transition that was left out there is no step to look at.
+        if cuts[idx].1 - cuts[idx].0 > 1.5 * TEMPO_STEP_S {
+            continue;
+        }
         let dir = if b2 > b1 { 1.0 } else { -1.0 };
         let mut max_step1 = 0.0f64;
         let mut max_step2 = 0.0f64;
@@ -681,19 +942,22 @@ fn detect_plateaus(pts: &[(f64, f64)], beats: &[f64], duration: f64) -> Option<(
             }
         }
     }
-    if (inliers as f64 / m as f64) < MIN_PLATEAU_INLIER_SHARE {
+    let on_plateaus: usize = segs.iter().map(|&(a, b)| b - a).sum();
+    if (inliers as f64 / on_plateaus as f64) < MIN_PLATEAU_INLIER_SHARE {
         return None;
     }
 
-    // Refine each switch timestamp using the beats around the curve cut, then verify V2 (beat steadiness).
+    // Refine each switch timestamp around the curve cut, then verify V2 (beat steadiness). The tracker follows one
+    // tempo for the whole track, so the onset envelope decides when there is one.
     let mut cut_times = Vec::with_capacity(segs.len() - 1);
     for idx in 0..segs.len() - 1 {
-        let cut = segs[idx].1;
-        let approx_t = 0.5 * (pts[cut - 1].0 + pts[cut].0);
+        let approx_t = 0.5 * (cuts[idx].0 + cuts[idx].1);
         let left_start = if idx == 0 { 0.0 } else { cut_times[idx - 1] };
-        let right_end =
-            if idx + 2 < segs.len() { 0.5 * (pts[segs[idx + 1].1 - 1].0 + pts[segs[idx + 1].1].0) } else { duration };
-        let refined = refine_switch_time(beats, approx_t, left_start, right_end, bpms[idx], bpms[idx + 1]);
+        let right_end = if idx + 2 < segs.len() { 0.5 * (cuts[idx + 1].0 + cuts[idx + 1].1) } else { duration };
+        let refined = match env {
+            Some(env) => env.switch_time(cuts[idx], left_start, right_end, bpms[idx], bpms[idx + 1]),
+            None => refine_switch_time(beats, approx_t, left_start, right_end, bpms[idx], bpms[idx + 1]),
+        };
         cut_times.push(refined);
     }
 
@@ -707,6 +971,12 @@ fn detect_plateaus(pts: &[(f64, f64)], beats: &[f64], duration: f64) -> Option<(
         let t_a = starts[idx] + 2.0;
         let t_b = ends[idx] - 2.0;
         if t_b <= t_a {
+            continue;
+        }
+        if let Some(env) = env {
+            if env.steadiness(t_a, t_b, bpm) < MIN_PLATEAU_STEADINESS {
+                return None;
+            }
             continue;
         }
         let lo = beats.partition_point(|&t| t < t_a);
@@ -1133,5 +1403,63 @@ mod tests {
         ] {
             assert!(json.contains(key), "{key} missing from {json}");
         }
+    }
+
+    #[test]
+    fn a_part_keeps_its_own_beat_when_the_kick_marks_it() {
+        // Loud off-beats and soft beats: the low band has only the beats.
+        let beats: Vec<f64> = (0..80).map(|k| 0.3 + 0.5 * k as f64).collect();
+        let offs: Vec<f64> = beats.iter().map(|t| t + 0.25).collect();
+        let low = onset_from_times(&beats, 41.0, 1.0);
+        let onset: Vec<f32> = onset_from_times(&offs, 41.0, 3.0).iter().zip(&low).map(|(a, b)| a + b).collect();
+        let env = Envelope { onset: &onset, fps: SR / HOP as f64 };
+        let (f, beat) = env.line(0.0, 41.0, 120.0);
+        assert!((60.0 * f - 120.0).abs() < 0.1, "{}", 60.0 * f);
+        let beat = env.on_the_beat(0.0, 41.0, f, beat, &low);
+        assert!(wrap_phase(beat - 0.3, 0.5).abs() < 0.03, "{beat}");
+    }
+
+    #[test]
+    fn a_few_unsteady_windows_between_two_tempos_are_the_change() {
+        let curve = |middle: &[f64]| -> Vec<(f64, f64)> {
+            let bpms = [126.0; 9].iter().chain(middle).chain(&[100.0; 9]);
+            bpms.enumerate().map(|(i, &b)| (6.0 + TEMPO_STEP_S * i as f64, b)).collect()
+        };
+        let pts = curve(&[131.0, 118.0, 152.0]);
+        let end = pts[pts.len() - 1].0 + 6.0;
+        let (plateaus, changes) = detect_plateaus(&pts, &[], end, None).expect("one change");
+        assert_eq!((plateaus.len(), changes.len()), (2, 1));
+        assert_eq!((plateaus[0].bpm, plateaus[1].bpm), (126.0, 100.0));
+        // A longer stretch without a steady tempo is music of its own.
+        let pts = curve(&[131.0, 118.0, 152.0, 109.0, 140.0, 122.0, 98.0, 147.0]);
+        assert!(detect_plateaus(&pts, &[], pts[pts.len() - 1].0 + 6.0, None).is_none());
+    }
+
+    #[test]
+    fn the_profile_follows_the_grid() {
+        let (beats, end) = piecewise_beats(&[(120.0, 60.0), (132.0, 60.0)], 0.0);
+        let mut p = analyze(&beats, &onset_from_times(&beats, end, 1.0), SR, HOP, 120.0, end);
+        assert_eq!(p.kind, "switch");
+        p.follow_grid(&[(0.0, 120.0), (60.04, 131.98)]);
+        assert_eq!((p.changes[0].at_s, p.changes[0].to_bpm), (60.0, 132.0));
+        assert_eq!((p.plateaus[0].end_s, p.plateaus[1].start_s), (60.0, 60.0));
+    }
+
+    #[test]
+    fn a_stretch_of_dotted_notes_is_not_a_tempo_change() {
+        // 128 BPM throughout; the curve reads its middle at 5/4 of that.
+        let step = 60.0 / 128.0 / 4.0;
+        let end = 120.0;
+        let times: Vec<f64> = (0..).map(|k| k as f64 * step).take_while(|&t| t < end).collect();
+        let mut onset = onset_from_times(&times, end, 0.6);
+        let accents: Vec<f64> = (0..).map(|k| k as f64 * 4.0 * step).take_while(|&t| t < end).collect();
+        for (o, a) in onset.iter_mut().zip(onset_from_times(&accents, end, 1.0)) {
+            *o += a;
+        }
+        let env = Envelope { onset: &onset, fps: SR / HOP as f64 };
+        let n = ((end - 12.0) / TEMPO_STEP_S) as usize;
+        let read = |k: usize| if (n / 3..2 * n / 3).contains(&k) { 160.0 } else { 128.0 };
+        let pts: Vec<(f64, f64)> = (0..n).map(|k| (6.0 + TEMPO_STEP_S * k as f64, read(k))).collect();
+        assert!(detect_plateaus(&pts, &[], end, Some(env)).is_none());
     }
 }
