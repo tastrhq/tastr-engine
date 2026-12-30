@@ -13,6 +13,10 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
   moves onto it ([docs/rust-engine.md](docs/rust-engine.md#key-changes-within-a-track)). The card's own key and the
   rest of the card are unchanged. In Rust, `music::key_probs` gives the key model's 24 probabilities.
 
+- The `sections` stage (0.3.1) checks a key change before it moves onto a section start: the move must leave both
+  keys at least 8 bars long and every change next to it still clear, and a change already on a section start stays
+  there.
+
 ## 0.12.0
 
 - The `core` stage (0.12.0) stores the DJ beat grid on the card, in `extras["core.grid"]`: `version` (1), `first_beat`,
