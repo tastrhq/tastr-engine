@@ -35,7 +35,10 @@ engine-rs/
                      engine as a library")
   src/grid.rs        the DJ beat grid: each tracked beat moved onto its attack (an energy-ratio onset function at
                      sample resolution), a line fitted through them, more anchors where the tempo changes; the core
-                     stage runs it and stores it in extras["core.grid"]
+                     stage runs it and stores it in extras["core.grid"]. When the tempo profile has separate
+                     tempos, each part gets its own line, and the change goes on the first beat of the new one:
+                     the split where the beats before it are hit as usual for the old part and those after it as
+                     usual for the new
   src/decode.rs      audio bytes -> mono f32 (symphonia: WAV, AIFF, FLAC, MP3, AAC/M4A, Apple Lossless, Ogg Vorbis,
                      and Opus in Ogg, WebM and Matroska through opus.rs), with the M4A edit list honoured
                      (symphonia ignores it), HE-AAC read through its AAC-LC core (aac_core_config), and

@@ -17,6 +17,15 @@ renames that heading to the new version ([When to release](docs/ci.md#when-to-re
   keys at least 8 bars long and every change next to it still clear, and a change already on a section start stays
   there.
 
+- The `core` stage (0.13.0) follows a tempo change. On a track whose `core.tempo_profile` is `switch` or `set`:
+  - each part gets its own beats, instead of beats that follow one tempo for the whole track;
+  - `beat_times`, `downbeat_times`, `core.grid` and the profile's `changes` agree on where the new tempo starts;
+  - `bpm` is the tempo of one of the parts: the one read over the whole track, or else the longest part's.
+
+  More of these tracks are recognised too: up to 15 s of unsteady tempo between two steady parts now counts as the
+  change itself. And a track with one tempo is rarely read as changing: where a rhythm made part of it read at 5/4,
+  6/5 or 3/2 of its tempo, both parts now get the tempo that fits them both. Other tracks keep their card.
+
 ## 0.12.0
 
 - The `core` stage (0.12.0) stores the DJ beat grid on the card, in `extras["core.grid"]`: `version` (1), `first_beat`,

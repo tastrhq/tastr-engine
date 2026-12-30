@@ -95,9 +95,12 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
         }
         None => (bpm, beat_frames),
     };
-    let beat_idx: Vec<usize> =
-        beat_frames.iter().map(|&f| clip(round_half_even(f), 0.0, n_frames.max(1) as f64 - 1.0) as usize).collect();
-    if let Some(bpm) = bpm {
+    let index = |frames: &[f64]| -> Vec<usize> {
+        frames.iter().map(|&f| clip(round_half_even(f), 0.0, n_frames.max(1) as f64 - 1.0) as usize).collect()
+    };
+    let mut beat_idx = index(&beat_frames);
+    let mut tempo = None;
+    if let Some(mut bpm) = bpm {
         let beat_times: Vec<f64> = beat_frames.iter().map(|f| f * HOP as f64 / sr).collect();
         set_tempo(ctx, card, bpm, bpm_conf, &beat_times, &beat_idx, duration, looped);
         let profile_beats: Vec<f64> =
@@ -106,8 +109,20 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
         card.extras.set("core.tempo_profile", profile.to_json());
         card.tempo_profile = Some(profile);
         set_grid(ctx, card, bpm, looped);
+        if let Some((main, frames)) = follow_changes(card, duration, sr) {
+            bpm = main;
+            beat_idx = index(&frames);
+            let beat_times: Vec<f64> = frames.iter().map(|f| f * HOP as f64 / sr).collect();
+            set_tempo(ctx, card, bpm, bpm_conf, &beat_times, &beat_idx, duration, false);
+            let (bar1, meter) = (card.core.downbeat_times.first().copied(), card.core.beats_per_bar);
+            if let Some(g) = card.grid.as_mut() {
+                g.first_downbeat = bar1;
+                card.extras.set("core.grid", g.stored_json(meter));
+            }
+        }
+        tempo = Some(bpm);
     }
-    set_features(ctx, card, bpm, &beat_idx, &rms_db, duration, (stability, pulse_clarity));
+    set_features(ctx, card, tempo, &beat_idx, &rms_db, duration, (stability, pulse_clarity));
     set_key(ctx, card);
     if !card.core.downbeat_times.is_empty() {
         let (t, v) = bar_energy_series(&card.core.downbeat_times, &rms_db, sr, HOP, duration);
@@ -246,6 +261,7 @@ fn set_grid(ctx: &Ctx, card: &mut Card, bpm: f64, looped: bool) {
         ctx.grid_mode,
         card.tempo_profile.as_ref(),
         Some(&ctx.onset),
+        &ctx.low_flux,
     );
     if let Some(g) = &fitted {
         // A loop's length and first sample give its grid exactly, so the card keeps that one: the attacks can only
@@ -254,6 +270,40 @@ fn set_grid(ctx: &Ctx, card: &mut Card, bpm: f64, looped: bool) {
         card.extras.set("core.grid", stored.stored_json(c.beats_per_bar));
     }
     card.grid = fitted;
+}
+
+/// A part has the whole track's tempo when it is this close to it.
+const SAME_TEMPO: f64 = 0.02;
+
+/// On a track whose tempo changes, the tracker's beats follow one tempo and are wrong for the rest of the track. The
+/// grid has an anchor per tempo, so the card takes its beats from there: (the card's tempo, the grid's beats as
+/// frame positions). The profile's changes move to the anchors too. None when the tempo doesn't change.
+fn follow_changes(card: &mut Card, duration: f64, sr: f64) -> Option<(f64, Vec<f64>)> {
+    let profile = card.tempo_profile.as_mut().filter(|p| matches!(p.kind, "switch" | "set"))?;
+    let anchors = &card.grid.as_ref()?.anchors;
+    if anchors.len() != profile.plateaus.len() {
+        return None;
+    }
+    profile.follow_grid(&anchors.iter().map(|a| (a.time, a.bpm)).collect::<Vec<_>>());
+    card.extras.set("core.tempo_profile", profile.to_json());
+    let mut frames = Vec::new();
+    // The tempo read over the whole track, when a part has it, else the longest part's.
+    let whole = card.core.bpm.unwrap_or(0.0);
+    let mut main = (0.0, 0.0);
+    for (i, a) in anchors.iter().enumerate() {
+        let period = 60.0 / a.bpm;
+        let end = anchors.get(i + 1).map_or(duration, |n| n.time);
+        let first = if (a.bpm - whole).abs() <= SAME_TEMPO * whole { duration } else { 0.0 };
+        let share = first + end - a.time;
+        if share > main.0 {
+            main = (share, a.bpm);
+        }
+        // The last beat before a change is at least half a beat from it.
+        let last = if i + 1 < anchors.len() { end - 0.5 * period } else { end };
+        let n = libm::ceil((last - a.time) / period).max(0.0) as usize;
+        frames.extend((0..n).map(|k| (a.time + k as f64 * period) * sr / HOP as f64));
+    }
+    Some((main.1, frames))
 }
 
 /// The share of spectral power below 150 Hz.
@@ -1595,5 +1645,46 @@ mod character_tests {
             0,
         );
         assert!(crate::features::character_scores(&raw).iter().all(|(_, v)| *v == 0.0));
+    }
+
+    #[test]
+    fn a_track_that_changes_tempo_has_a_marker_and_beats_that_follow() {
+        // A kick, a softer off-beat and hats at 120 for 24 bars, then at 132 for 32.
+        let sr = crate::SR as f64;
+        let change = 24.0 * 4.0 * 0.5;
+        let end = change + 32.0 * 4.0 * 60.0 / 132.0;
+        let mut y = vec![0.0f32; (end * sr) as usize];
+        let mut hit = |at: f64, hz: f64, decay: f64, gain: f64| {
+            let start = libm::round(at * sr) as usize;
+            for i in 0..((0.08 * sr) as usize).min(y.len().saturating_sub(start)) {
+                let t = i as f64 / sr;
+                y[start + i] += (gain * libm::exp(-t / decay) * libm::sin(2.0 * std::f64::consts::PI * hz * t)) as f32;
+            }
+        };
+        for (from, bars, period) in [(0.0, 24, 0.5), (change, 32, 60.0 / 132.0)] {
+            for k in 0..4 * bars {
+                let t = from + k as f64 * period;
+                hit(t, 60.0, 0.02, 0.8);
+                hit(t + 0.5 * period, 6000.0, 0.008, 0.2);
+                hit(t + 0.75 * period, 8000.0, 0.004, 0.1);
+            }
+        }
+        let card = crate::analyze(y, None, None);
+        let profile = card.tempo_profile.as_ref().unwrap();
+        let grid = card.grid.as_ref().unwrap();
+        assert_eq!((profile.kind, grid.anchors.len()), ("switch", 2), "{grid:?}");
+        assert!((grid.anchors[1].time - change).abs() < 0.02, "{grid:?}");
+        assert!((grid.anchors[0].bpm - 120.0).abs() < 0.1 && (grid.anchors[1].bpm - 132.0).abs() < 0.1, "{grid:?}");
+        assert!((profile.changes[0].at_s - change).abs() < 0.1);
+        // The card's tempo is one of the two, and its beats follow both.
+        let bpm = card.core.bpm.unwrap();
+        assert!((bpm - 120.0).abs() < 0.2 || (bpm - 132.0).abs() < 0.2, "{bpm}");
+        for (from, to, period) in [(1.0, change - 1.0, 0.5), (change + 1.0, end - 1.0, 60.0 / 132.0)] {
+            let start = if from < change { 0.0 } else { change };
+            for t in card.core.beat_times.iter().filter(|&&t| t > from && t < to) {
+                let beats = (t - start) / period;
+                assert!((beats - libm::round(beats)).abs() * period < 0.03, "a beat at {t}");
+            }
+        }
     }
 }

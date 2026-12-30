@@ -41,6 +41,24 @@ const MAX_ANCHORS: usize = 16;
 const EVEN_S: f64 = 0.0015;
 /// Over even beats, one line replaces the anchors when they never stray further than this from it (seconds).
 const STEADY_MAX_S: f64 = 0.04;
+/// The first beat of a new tempo is looked for this far either side of where the tempo profile puts the change
+/// (seconds), and looked for again from the place found when that is more than CHANGE_FAR_S away.
+const CHANGE_SEARCH_S: f64 = 12.0;
+const CHANGE_FAR_S: f64 = 8.0;
+/// The steady music that shows how each tempo's beat fits its attacks: up to this many seconds, from this far outside
+/// the change.
+const CHANGE_LEARN_S: f64 = 30.0;
+const CHANGE_EDGE_S: f64 = 12.0;
+/// Near the change each beat is moved by up to this much (seconds) and its tempo by up to this share, to fit there: over
+/// a minute, a line fitted to the whole part can be a few hundredths of a second out by its end.
+const REFIT_S: f64 = 0.04;
+const REFIT_SHARE: f64 = 0.0012;
+const REFIT_SIGMA_S: f64 = 0.008;
+/// How far off a beat an attack can be and still count for it (seconds, one standard deviation), how much better a
+/// later beat has to do to be the change (log-likelihood), and how far apart attacks are.
+const CHANGE_SIGMA_S: f64 = 0.010;
+const CHANGE_LEAD: f64 = 0.25;
+const ATTACK_GAP_S: f64 = 0.05;
 /// Too few attacks to trust a grid.
 const MIN_POINTS: usize = 8;
 
@@ -221,6 +239,7 @@ pub fn fit_with_profile(
     mode: GridMode,
     profile: Option<&crate::tempo_profile::TempoProfile>,
     onset_env: Option<&[f32]>,
+    low_flux: &[f32],
 ) -> Option<Grid> {
     let Some(prof) = profile else {
         return fit(y, sr, beats, downbeats, beats_per_bar, mode);
@@ -231,7 +250,7 @@ pub fn fit_with_profile(
     if y.is_empty() || sr <= 0.0 {
         return None;
     }
-    if let Some(g) = fit_plateaus(y, sr, beats, downbeats, beats_per_bar, &prof.plateaus, onset_env) {
+    if let Some(g) = fit_plateaus(y, sr, beats, downbeats, beats_per_bar, &prof.plateaus, onset_env, low_flux) {
         return Some(g);
     }
     fit(y, sr, beats, downbeats, beats_per_bar, mode)
@@ -239,6 +258,7 @@ pub fn fit_with_profile(
 
 /// Fits one sample-accurate anchor per sustained tempo plateau. Returns `None` if any plateau lacks enough
 /// clear attacks (letting the caller fall back to `fit`).
+#[allow(clippy::too_many_arguments)]
 fn fit_plateaus(
     y: &[f32],
     sr: f64,
@@ -247,41 +267,32 @@ fn fit_plateaus(
     beats_per_bar: i64,
     plateaus: &[crate::tempo_profile::TempoPlateau],
     onset_env: Option<&[f32]>,
+    low_flux: &[f32],
 ) -> Option<Grid> {
     let onset_fn = OnsetFunction::new(y, sr);
-    let hop = crate::spectral::HOP;
-    let fps = sr / hop as f64;
-    let mut segments: Vec<Segment> = Vec::with_capacity(plateaus.len());
-
-    for p in plateaus {
-        if !(p.bpm > 0.0 && p.end_s > p.start_s) {
+    let env = onset_env
+        .filter(|o| !o.is_empty())
+        .map(|onset| crate::tempo_profile::Envelope { onset, fps: sr / crate::spectral::HOP as f64 });
+    // One part's own even beat, fitted to its attacks.
+    let part = |start_s: f64, end_s: f64, bpm: f64| -> Option<Segment> {
+        if !(bpm > 0.0 && end_s > start_s) {
             return None;
         }
-        let period = 60.0 / p.bpm;
+        let period = 60.0 / bpm;
         let search = SEARCH_S.min(0.2 * period);
-        let lo = beats.partition_point(|&t| t < p.start_s);
-        let hi = beats.partition_point(|&t| t <= p.end_s);
-        let mut p_beats: Vec<f64> = beats[lo..hi].to_vec();
-
-        let beats_match_plateau = p_beats.len() >= MIN_POINTS && {
-            let gaps: Vec<f64> = p_beats.windows(2).map(|w| w[1] - w[0]).collect();
-            let med = crate::np::median(&gaps);
-            med.is_finite() && (med - period).abs() <= 0.05 * period
-        };
-
-        // If the global beat tracker could not follow a large tempo jump, track this plateau's onset slice
-        // at its own tempo so the anchor still snaps to its real attacks.
-        if let (false, Some(env)) = (beats_match_plateau, onset_env) {
-            let fa = (libm::floor(p.start_s * fps) as usize).min(env.len());
-            let fb = (libm::ceil(p.end_s * fps) as usize).min(env.len());
-            if fb.saturating_sub(fa) >= 16 {
-                let (_, tracked) = crate::rhythm::beat_track(&env[fa..fb], sr, hop, Some(p.bpm));
-                let local: Vec<f64> = tracked.iter().map(|&f| (fa + f) as f64 / fps).collect();
-                if local.len() >= MIN_POINTS {
-                    p_beats = local;
-                }
+        // The tracker's beats follow one tempo for the whole track, so this part's come from its own even beat.
+        let p_beats: Vec<f64> = match env {
+            Some(env) => {
+                let (f, beat) = env.line(start_s, end_s, bpm);
+                let beat = env.on_the_beat(start_s, end_s, f, beat, low_flux);
+                let (a, b) = (libm::ceil((start_s - beat) * f), libm::floor((end_s - beat) * f));
+                (a as i64..=b as i64).map(|k| beat + k as f64 / f).collect()
             }
-        }
+            None => {
+                let lo = beats.partition_point(|&t| t < start_s);
+                beats[lo..].iter().copied().take_while(|&t| t <= end_s).collect()
+            }
+        };
         if p_beats.len() < MIN_POINTS {
             return None;
         }
@@ -302,18 +313,44 @@ fn fit_plateaus(
             return None;
         }
         let fitted_bpm = 60.0 / seg.period;
-        if (fitted_bpm - p.bpm).abs() > 0.04 * p.bpm {
+        if (fitted_bpm - bpm).abs() > 0.04 * bpm {
             return None;
         }
-        segments.push(seg);
+        Some(seg)
+    };
+    let attacks = if plateaus.len() > 1 { onset_fn.attacks() } else { Vec::new() };
+    let mut starts: Vec<f64> = plateaus.iter().map(|p| p.start_s).collect();
+    let mut segments: Vec<Segment> = Vec::new();
+    let mut moved = vec![f64::INFINITY; plateaus.len()];
+    // The first round's parts can hold some of their neighbour's music, which pulls their beat; the second fits them
+    // again without it.
+    for _ in 0..2 {
+        segments.clear();
+        for (i, p) in plateaus.iter().enumerate() {
+            segments.push(part(starts[i], starts.get(i + 1).copied().unwrap_or(p.end_s), p.bpm)?);
+        }
+        if plateaus.len() < 2 {
+            break;
+        }
+        for i in 1..plateaus.len() {
+            let right = &segments[i];
+            let start = if moved[i] > CHANGE_FAR_S {
+                let span = (starts[i - 1], starts.get(i + 1).copied().unwrap_or(plateaus[i].end_s));
+                change_time(&attacks, &segments[i - 1], right, starts[i], span)
+            } else {
+                starts[i]
+            };
+            moved[i] = (start - starts[i]).abs();
+            starts[i] = right.at(libm::round((start - right.intercept) / right.period));
+        }
     }
 
     let first = &segments[0];
     let t_first = first.at(first.k0);
     let first_beat = t_first - libm::floor(t_first / first.period + 1e-9) * first.period;
     let mut anchors = vec![Anchor { time: round_dec(first_beat, 4), bpm: round_dec(60.0 / first.period, 3) }];
-    for s in &segments[1..] {
-        let t = round_dec(s.at(s.k0), 4);
+    for (s, &start) in segments.iter().zip(&starts).skip(1) {
+        let t = round_dec(start, 4);
         if t <= anchors.last().unwrap().time {
             return None;
         }
@@ -339,6 +376,112 @@ fn fit_plateaus(
         fit_ms: round_dec(1000.0 * libm::sqrt(sse / w.max(1e-12)), 2),
         beats_used: segments.iter().map(|s| s.used).sum(),
     })
+}
+
+/// How well an attack at `t` fits a beat: 1 on it, half that on a half beat, 0 elsewhere.
+fn beat_fit(t: f64, (beat, period): (f64, f64), sigma: f64) -> f64 {
+    let halves = (t - beat) / (0.5 * period);
+    let k = libm::round(halves);
+    let off = (halves - k) * 0.5 * period / sigma;
+    (if k.rem_euclid(2.0) == 0.0 { 1.0 } else { 0.5 }) * libm::exp(-0.5 * off * off)
+}
+
+/// (time of one beat, period) near `line` that fits these attacks best.
+fn refit(attacks: &[(f64, f64)], (beat, period): (f64, f64)) -> (f64, f64) {
+    if attacks.len() < MIN_POINTS {
+        return (beat, period);
+    }
+    let middle = 0.5 * (attacks[0].0 + attacks[attacks.len() - 1].0);
+    let beat = beat + libm::round((middle - beat) / period) * period;
+    let mut best = (f64::NEG_INFINITY, (beat, period));
+    for i in -12..=12 {
+        let p = period * (1.0 + REFIT_SHARE * i as f64 / 12.0);
+        for j in -16..=16 {
+            let b = beat + REFIT_S * j as f64 / 16.0;
+            let fit: f64 = attacks.iter().map(|&(t, w)| w * beat_fit(t, (b, p), REFIT_SIGMA_S)).sum();
+            if fit > best.0 {
+                best = (fit, (b, p));
+            }
+        }
+    }
+    best.1
+}
+
+/// The strongest attack at a time, less the further it is from it, 0 when nothing hits there.
+fn hit(attacks: &[(f64, f64)], t: f64) -> f64 {
+    let i = attacks.partition_point(|a| a.0 < t - 4.0 * CHANGE_SIGMA_S);
+    let near = attacks[i..].iter().take_while(|a| a.0 <= t + 4.0 * CHANGE_SIGMA_S);
+    near.map(|&(at, w)| {
+        let off = (at - t) / CHANGE_SIGMA_S;
+        w * libm::exp(-0.5 * off * off)
+    })
+    .fold(0.0, f64::max)
+}
+
+/// What each beat and half beat of `own` says for its music still (or already) playing: (time, log-likelihood). How hard
+/// they are hit in `played`, where it plays, and in `not`, where the other tempo's does, shows what a hit or a silent
+/// beat there means. A beat that falls on one of `other`'s too says little.
+fn beats_say(
+    attacks: &[(f64, f64)],
+    own: (f64, f64),
+    other: (f64, f64),
+    played: (f64, f64),
+    not: (f64, f64),
+) -> Vec<(f64, f64)> {
+    let (from, to) = (played.0.min(not.0), played.1.max(not.1));
+    let mut said = Vec::new();
+    for half in [0.0, 0.5] {
+        let first = own.0 + half * own.1;
+        let (a, b) = (libm::ceil((from - first) / own.1) as i64, libm::floor((to - first) / own.1) as i64);
+        let hits: Vec<(f64, f64)> = (a..=b).map(|k| first + k as f64 * own.1).map(|t| (t, hit(attacks, t))).collect();
+        let stats = |span: (f64, f64)| {
+            let v: Vec<f64> = hits.iter().filter(|h| h.0 >= span.0 && h.0 < span.1).map(|h| h.1).collect();
+            let mean = v.iter().sum::<f64>() / v.len().max(1) as f64;
+            (mean, v.iter().map(|x| (x - mean) * (x - mean)).sum::<f64>() / v.len().max(1) as f64)
+        };
+        let ((m1, v1), (m0, v0)) = (stats(played), stats(not));
+        let scale = (m1 - m0).max(0.0) / (0.5 * (v1 + v0) + 1e-9);
+        said.extend(hits.iter().map(|&(t, v)| {
+            let beats = (t - other.0) / other.1;
+            let off = (beats - libm::round(beats)) * other.1 / (2.0 * CHANGE_SIGMA_S);
+            (t, scale * (v - 0.5 * (m1 + m0)) * (1.0 - libm::exp(-0.5 * off * off)))
+        }));
+    }
+    said
+}
+
+/// The first beat of the new tempo within CHANGE_SEARCH_S of `about`: the split where the beats before it look most
+/// like the old tempo's steady music and those after it like the new one's. How hard a beat is hit differs a lot (a
+/// four-on-the-floor kick against a drumless break), so each part shows what is usual for it. `attacks` are the whole
+/// track's, and the two parts run `from`..`to`.
+fn change_time(attacks: &[(f64, f64)], left: &Segment, right: &Segment, about: f64, (from, to): (f64, f64)) -> f64 {
+    let far = CHANGE_EDGE_S + CHANGE_LEARN_S;
+    let before = ((about - far).max(from), (about - 0.5 * CHANGE_EDGE_S).max(from));
+    let after = ((about + 0.5 * CHANGE_EDGE_S).min(to), (about + far).min(to));
+    let between =
+        |s: (f64, f64)| &attacks[attacks.partition_point(|a| a.0 < s.0)..attacks.partition_point(|a| a.0 < s.1)];
+    let old = refit(between(before), (left.intercept, left.period));
+    let new = refit(between(after), (right.intercept, right.period));
+    let mut said = beats_say(attacks, old, new, before, after);
+    said.extend(beats_say(attacks, new, old, after, before).iter().map(|s| (s.0, -s.1)));
+    let (lo, hi) = ((about - CHANGE_SEARCH_S).max(from), (about + CHANGE_SEARCH_S).min(to));
+    said.retain(|s| s.0 >= lo && s.0 <= hi);
+    said.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut score = 0.0;
+    let mut splits: Vec<(f64, f64)> = Vec::new();
+    let mut i = 0;
+    let mut k = libm::ceil((lo - new.0) / new.1);
+    while new.0 + k * new.1 <= hi {
+        let beat = new.0 + k * new.1;
+        while i < said.len() && said[i].0 < beat - 3.0 * CHANGE_SIGMA_S {
+            score += said[i].1;
+            i += 1;
+        }
+        splits.push((beat, score));
+        k += 1.0;
+    }
+    let best = splits.iter().fold(f64::NEG_INFINITY, |m, s| m.max(s.1));
+    splits.iter().find(|s| s.1 >= best - CHANGE_LEAD).map_or(about, |s| s.0)
 }
 
 /// Whether the beats are an even grid (the core stage's beats for a steady track, rounded to milliseconds); the
@@ -597,6 +740,22 @@ impl OnsetFunction {
         OnsetFunction { values, sr, window: w }
     }
 
+    /// The track's clear attacks in time order: (time, strength), each the strongest within ATTACK_GAP_S.
+    fn attacks(&self) -> Vec<(f64, f64)> {
+        let h = HOP_SAMPLES as f64 / self.sr;
+        let near = libm::round(ATTACK_GAP_S / h) as usize;
+        (0..self.values.len())
+            .filter(|&i| {
+                let v = self.values[i];
+                let (lo, hi) = (i.saturating_sub(near), (i + near + 1).min(self.values.len()));
+                v >= MIN_STRENGTH
+                    && self.values[lo..i].iter().rev().all(|&x| x < v)
+                    && self.values[i + 1..hi].iter().all(|&x| x <= v)
+            })
+            .map(|i| (self.start(i), self.values[i]))
+            .collect()
+    }
+
     /// The strongest attack between `from` and `to` seconds: (time, strength).
     fn peak(&self, from: f64, to: f64) -> Option<(f64, f64)> {
         let h = HOP_SAMPLES as f64 / self.sr;
@@ -610,23 +769,25 @@ impl OnsetFunction {
                 .iter()
                 .enumerate()
                 .fold((0, &f64::NEG_INFINITY), |m, (j, x)| if *x > *m.1 { (j, x) } else { m });
-        let i = a + i;
-        if v <= 0.0 {
-            return None;
-        }
+        (v > 0.0).then(|| (self.start(a + i), v))
+    }
+
+    /// The time of the attack that peaks at `values[i]`.
+    fn start(&self, i: usize) -> f64 {
+        let h = HOP_SAMPLES as f64 / self.sr;
         // The function rises over the window before an attack and drops sharply once the attack enters the
         // "before" window, so the attack is where it falls through half its peak after the peak.
         let span = self.window / HOP_SAMPLES + 2;
         let end = (i + span).min(self.values.len() - 1);
-        let half = 0.5 * v;
+        let half = 0.5 * self.values[i];
         for j in i + 1..=end {
             if self.values[j] < half {
                 let (hi, lo) = (self.values[j - 1], self.values[j]);
                 let frac = if hi > lo { (hi - half) / (hi - lo) } else { 0.0 };
-                return Some(((j as f64 - 1.0 + frac) * h, v));
+                return (j as f64 - 1.0 + frac) * h;
             }
         }
-        Some((i as f64 * h, v))
+        i as f64 * h
     }
 }
 
@@ -834,5 +995,47 @@ mod tests {
         let out = zero_phase_low_pass(&y, SR, LOW_HZ);
         let peak = out.iter().enumerate().fold((0, f64::NEG_INFINITY), |m, (i, &v)| if v > m.1 { (i, v) } else { m }).0;
         assert_eq!(peak, 2000);
+    }
+
+    #[test]
+    fn every_clear_attack_is_listed_once() {
+        let starts: Vec<f64> = (0..200).map(|k| 0.213 + k as f64 * 0.4837).collect();
+        let found = OnsetFunction::new(&clicks(&starts, 98.0), SR).attacks();
+        let missed = starts.iter().filter(|&&s| !found.iter().any(|a| (a.0 - s).abs() < 0.003)).count();
+        assert_eq!(missed, 0, "{} attacks", found.len());
+        assert!(found.windows(2).all(|w| w[1].0 - w[0].0 > 0.5 * ATTACK_GAP_S), "one attack listed twice");
+    }
+
+    fn line(beat: f64, bpm: f64) -> Segment {
+        Segment { intercept: beat, period: 60.0 / bpm, k0: 0.0, sse: 0.0, weight: 1.0, used: 100, cost: 0.0 }
+    }
+
+    /// Beats at `bpm` from `from` to `to`, each with a softer hit on its half and a hat on its third sixteenth.
+    fn played(from: f64, to: f64, bpm: f64) -> Vec<(f64, f64)> {
+        let p = 60.0 / bpm;
+        let n = libm::round((to - from) / p) as usize;
+        (0..n).map(|k| from + k as f64 * p).flat_map(|t| [(t, 10.0), (t + 0.5 * p, 4.0), (t + 0.75 * p, 2.0)]).collect()
+    }
+
+    #[test]
+    fn a_change_is_placed_on_the_first_beat_of_the_new_tempo() {
+        for (a, b, change) in [(120.0, 128.0, 48.0), (126.0, 100.0, 45.714_285_7), (128.0, 124.0, 60.0)] {
+            let mut attacks = played(0.0, change, a);
+            attacks.extend(played(change, change + 60.0, b));
+            for about in [change - 7.3, change, change + 6.1] {
+                // The old tempo's line is a little out, as one fitted over a whole part can be.
+                let t = change_time(&attacks, &line(0.012, a), &line(change, b), about, (0.0, change + 60.0));
+                assert!((t - change).abs() < 0.01, "{a} to {b} at {change}, from {about}: {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bar_without_drums_is_not_a_change() {
+        let mut attacks = played(0.0, 48.0, 120.0);
+        attacks.retain(|a| !(40.0..42.0).contains(&a.0));
+        attacks.extend(played(48.0, 108.0, 128.0));
+        let t = change_time(&attacks, &line(0.0, 120.0), &line(48.0, 128.0), 44.0, (0.0, 108.0));
+        assert!((t - 48.0).abs() < 0.01, "{t}");
     }
 }
