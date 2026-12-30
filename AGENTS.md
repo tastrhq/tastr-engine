@@ -67,7 +67,9 @@ Say what is wrong and why; don't approve or request changes on the owner's behal
 - **Only those and real bugs are P1.** Anything else is P2 at most. A bug is P1 only when it loses data, breaks a
   feature or gives wrong results.
 - **Don't repeat a finding.** Read your own earlier comments and threads on the pull request first. Don't raise again
-  a finding the author answered, with a fix or a reply, unless the code it was about changed since.
+  a finding the author answered, with a fix or a reply, unless the code it was about changed since. If you think the
+  answer is wrong, say so once in that thread rather than as a new finding; a P1 stays P1 until it is fixed or the
+  owner settles it.
 - **Accept a reasoned "not worth it" on a P2.** An author may answer a P2 edge case with "not worth it, because ..."
   instead of a fix. Take a reasoned answer as settled.
 - **After three rounds, P1s only.** From your fourth review of a pull request (reviews on different commits), report
