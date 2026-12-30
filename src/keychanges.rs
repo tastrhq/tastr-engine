@@ -274,7 +274,7 @@ fn margins(sp: &[[f64; 12]], weights: &[f64], a: Part, b: Part) -> Option<(f64, 
             sum += weights[bar] * (sp[bar][own] - sp[bar][other]);
             voiced += weights[bar];
         }
-        (voiced >= MIN_VOICED).then(|| sum / voiced)
+        (voiced >= MIN_VOICED).then_some(sum / voiced)
     };
     Some((side(a, a.sig, b.sig)?, side(b, b.sig, a.sig)?))
 }
