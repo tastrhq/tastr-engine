@@ -6,9 +6,9 @@ use crate::card::{Card, Section};
 use crate::cues;
 use crate::features::{power_to_db, Matrix};
 use crate::json::Json;
-use crate::{keychanges, music};
 use crate::np::{self, clip, interp, pairwise_sum, round_dec, round_half_even};
 use crate::segment;
+use crate::{keychanges, music};
 
 const FALLBACK_BAR_SECONDS: f64 = 8.0;
 const PHRASE_BARS: usize = 2;

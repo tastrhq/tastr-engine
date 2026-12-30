@@ -409,17 +409,14 @@ mod tests {
         let y = bars_audio(bars);
         let chroma = cqt::chroma_cqt(&y, SR as f64, crate::stages::HOP);
         let frames = BAR * SR as f64 / crate::stages::HOP as f64;
-        let spans: Vec<(usize, usize)> = (0..bars.len())
-            .map(|i| ((i as f64 * frames) as usize, ((i + 1) as f64 * frames) as usize))
-            .collect();
+        let spans: Vec<(usize, usize)> =
+            (0..bars.len()).map(|i| ((i as f64 * frames) as usize, ((i + 1) as f64 * frames) as usize)).collect();
         let probs = bar_probs(&chroma, &spans);
         // A whole-bar mix stands in for the harmonic part, and the kicks' share for the percussive one.
         let bar_len = (BAR * SR as f64) as usize;
         let sample_spans: Vec<(usize, usize)> = (0..bars.len()).map(|i| (i * bar_len, (i + 1) * bar_len)).collect();
-        let harmonic: Vec<f32> = bars
-            .iter()
-            .flat_map(|b| std::iter::repeat_n(if b.is_some() { 0.3 } else { 0.0 }, bar_len))
-            .collect();
+        let harmonic: Vec<f32> =
+            bars.iter().flat_map(|b| std::iter::repeat_n(if b.is_some() { 0.3 } else { 0.0 }, bar_len)).collect();
         let percussive = vec![0.05f32; harmonic.len()];
         let weights = bar_weights(&harmonic, &percussive, &sample_spans);
         find(&probs, &weights, sections)
