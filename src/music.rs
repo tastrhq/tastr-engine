@@ -68,12 +68,12 @@ pub struct KeyEstimate {
     pub alternatives: Vec<(String, f64)>,
 }
 
-fn key_name(i: usize) -> String {
+pub fn key_name(i: usize) -> String {
     format!("{} {}", note_name((i / 2) as i64), if i % 2 == 1 { "minor" } else { "major" })
 }
 
-/// music.estimate_key: the learned key model's most likely key, with the next three as alternatives.
-pub fn estimate_key(profile: &[f64; 12]) -> KeyEstimate {
+/// The learned key model's probability for each of the 24 keys, index `2 * tonic + (1 for minor)`.
+pub fn key_probs(profile: &[f64; 12]) -> [f64; 24] {
     let mut z = [0.0f64; 24];
     for (k, zk) in z.iter_mut().enumerate() {
         let mut acc = 0.0;
@@ -85,7 +85,16 @@ pub fn estimate_key(profile: &[f64; 12]) -> KeyEstimate {
     let zmax = z.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     let e: Vec<f64> = z.iter().map(|v| libm::exp(v - zmax)).collect();
     let total = pairwise_sum(&e);
-    let p: Vec<f64> = e.iter().map(|v| v / total).collect();
+    let mut p = [0.0f64; 24];
+    for (pk, v) in p.iter_mut().zip(&e) {
+        *pk = v / total;
+    }
+    p
+}
+
+/// music.estimate_key: the learned key model's most likely key, with the next three as alternatives.
+pub fn estimate_key(profile: &[f64; 12]) -> KeyEstimate {
+    let p = key_probs(profile);
     let mut order: Vec<usize> = (0..24).collect();
     order.sort_by(|&a, &b| p[b].total_cmp(&p[a]));
     let (best, second) = (order[0], order[1]);

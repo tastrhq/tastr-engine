@@ -6,6 +6,7 @@ use crate::card::{Card, Section};
 use crate::cues;
 use crate::features::{power_to_db, Matrix};
 use crate::json::Json;
+use crate::{keychanges, music};
 use crate::np::{self, clip, interp, pairwise_sum, round_dec, round_half_even};
 use crate::segment;
 
@@ -35,6 +36,7 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
         }];
         set_features(card);
         set_cues(ctx, card, &bar_times, &bar_energy);
+        set_key_changes(ctx, card, &bar_times, duration);
         return Ok(());
     }
 
@@ -71,7 +73,39 @@ pub fn run(ctx: &mut Ctx, card: &mut Card) -> Result<(), String> {
     card.sections = sections;
     set_features(card);
     set_cues(ctx, card, &bar_times, &bar_energy);
+    set_key_changes(ctx, card, &bar_times, duration);
     Ok(())
+}
+
+/// Key changes within the track (keychanges.rs) in extras["sections.key_changes"]: one entry per change, empty
+/// when the key holds or the track has no key. The card's own key stays the whole track's.
+fn set_key_changes(ctx: &Ctx, card: &mut Card, bar_times: &[f64], duration: f64) {
+    let mut changes = Vec::new();
+    if card.core.key.is_some() && !bar_times.is_empty() {
+        let frames = bar_spans(ctx.sr, HOP, bar_times, duration, ctx.chroma.cols);
+        let samples = bar_spans(ctx.sr, 1, bar_times, duration, ctx.harmonic.len());
+        let probs = keychanges::bar_probs(&ctx.chroma, &frames);
+        let weights = keychanges::bar_weights(&ctx.harmonic, &ctx.percussive, &samples);
+        let starts: Vec<usize> =
+            card.sections.iter().filter_map(|s| s.start_bar).map(|b| (b.max(1) - 1) as usize).collect();
+        changes = keychanges::find(&probs, &weights, &starts);
+    }
+    let name = |k: usize| music::key_name(k);
+    let camelot = |k: usize| music::camelot((k / 2) as i64, if k % 2 == 1 { "minor" } else { "major" });
+    let list = changes
+        .iter()
+        .map(|c| {
+            Json::obj()
+                .with("bar", c.bar as i64 + 1)
+                .with("start", round_dec(bar_times[c.bar], 3))
+                .with("key", name(c.key))
+                .with("camelot", camelot(c.key))
+                .with("from", name(c.from))
+                .with("from_camelot", camelot(c.from))
+                .with("score", c.score)
+        })
+        .collect();
+    card.extras.set("sections.key_changes", Json::Arr(list));
 }
 
 /// Suggested DJ cue points (cues.rs) on the card and in extras["sections.cues"]. None without a beat grid.

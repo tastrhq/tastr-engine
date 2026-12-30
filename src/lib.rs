@@ -16,6 +16,7 @@ pub mod drums;
 pub mod features;
 pub mod grid;
 pub mod json;
+pub mod keychanges;
 pub mod mix;
 pub mod music;
 pub mod np;
