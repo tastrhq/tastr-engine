@@ -21,6 +21,9 @@ separate repository and pins one commit of this one. Only engine code, its docs 
   a review you are waiting on hasn't come 15 minutes after the push or the request, comment once on the pull request
   to ask again (`@codex review` for Codex). If it still hasn't come 15 minutes after that, tell the owner which pull
   request and reviewer it is, and don't ask the reviewer again.
+- Deal with every review comment: fix what's right and reply where it's wrong. A P2 edge case may get "not worth it,
+  because ..." instead of a fix. When a reviewer, after three rounds, lists the P2s it left, file them as one
+  follow-up rather than fixing them in the pull request.
 - Run the checks in [docs/ci.md](docs/ci.md#the-tests-workflow) before pushing. Never skip, weaken or delete a
   test to get a green run.
 - Never commit secrets, keys, tokens or real people's emails. When you add, remove or rename a secret, update
@@ -61,4 +64,15 @@ Say what is wrong and why; don't approve or request changes on the owner's behal
   - a result that could differ between the native and WebAssembly builds (unordered iteration, platform maths,
     threads);
   - a test skipped, weakened or deleted to get a green run.
+- **Only those and real bugs are P1.** Anything else is P2 at most. A bug is P1 only when it loses data, breaks a
+  feature or gives wrong results.
+- **Don't repeat a finding.** Read your own earlier comments and threads on the pull request first. Don't raise again
+  a finding the author answered, with a fix or a reply, unless the code it was about changed since. If you think the
+  answer is wrong, say so once in that thread rather than as a new finding; a P1 stays P1 until it is fixed or the
+  owner settles it.
+- **Accept a reasoned "not worth it" on a P2.** An author may answer a P2 edge case with "not worth it, because ..."
+  instead of a fix. Take a reasoned answer as settled.
+- **After three rounds, P1s only.** From your fourth review of a pull request (reviews on different commits), report
+  only P0/P1 findings. Collect any P2s still worth doing in one summary comment, so the author can file them as one
+  follow-up instead of another round.
 - **Skip** style nits that rustfmt or clippy would catch, and wording in docs unless it's wrong.
