@@ -252,7 +252,7 @@ pub fn analyze(beats: &[f64], onset: &[f32], sr: f64, hop: usize, global_bpm: f6
     };
 
     // 1. Check for sustained discrete plateaus (switch / set).
-    let env = (!onset.is_empty() && sr > 0.0 && hop > 0).then(|| Envelope { onset, fps: sr / hop as f64 });
+    let env = (!onset.is_empty() && sr > 0.0 && hop > 0).then_some(Envelope { onset, fps: sr / hop as f64 });
     if let Some((plateaus, changes)) = detect_plateaus(&smooth, beats, duration, env) {
         let kind = if changes.len() == 1 { "switch" } else { "set" };
         return TempoProfile {
