@@ -4,6 +4,15 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
+## Unreleased
+
+- The `sections` stage (0.3.0) lists key changes within a track in `extras["sections.key_changes"]`: one entry per
+  change, with `bar` (from 1), `start` (seconds), `key`, `camelot`, `from`, `from_camelot` and `score` (0 to 1). The
+  list is empty when the key holds. A key and its relative minor count as one key, a move to a neighbouring key on
+  the Camelot wheel doesn't count, each key lasts at least 8 bars, and a change within 2 bars of a section start
+  moves onto it ([docs/rust-engine.md](docs/rust-engine.md#key-changes-within-a-track)). The card's own key and the
+  rest of the card are unchanged. In Rust, `music::key_probs` gives the key model's 24 probabilities.
+
 ## 0.12.0
 
 - The `core` stage (0.12.0) stores the DJ beat grid on the card, in `extras["core.grid"]`: `version` (1), `first_beat`,

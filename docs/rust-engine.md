@@ -60,6 +60,8 @@ engine-rs/
   src/drums.rs       the drum lanes: semi-adaptive NMF, unmixing, kick/tom, snare/clap/perc and closed/open
                      hat; with the optional ADTOF drum model, the hits the server hands in (set_model)
   src/music.rs       key model, confidence calibration, modes, chord matching, roman numerals
+  src/keychanges.rs  key changes within a track: the key model bar by bar, then a pass that picks one key
+                     signature per stretch of at least 8 bars; the sections stage stores them
   src/chordnet.rs    the chord model (ChordMini's ChordNet, weights in src/models/chordmini.bin as half floats):
                      its CQT input, the forward pass in fixed-order f32, and Viterbi decoding onto beat cells
   src/card.rs        the card, written as the same JSON as TrackCard.to_dict(); src/json.rs is its writer
@@ -146,6 +148,31 @@ licence notes.
 - **Speed:** it runs only the core, sections and tags stages (tags only applies rules to numbers the others made) and skips the bass CQT, which only the suggestions read.
   A 4-minute track took 4.4 s against 5.0 s for the whole card (one core, release build, 2026-11-21); most of
   the time is the shared signals (HPSS, CQT) both need.
+
+## Key changes within a track
+
+Since sections 0.3.0 the card lists the places where the key changes, in `extras["sections.key_changes"]`. Each
+entry has the bar where the new key starts (`bar`, from 1), its time (`start`, in seconds), the new key (`key`,
+such as "E major", and `camelot`), the key before it (`from`, `from_camelot`) and `score`, how clearly the change
+won (0 to 1). The list is empty when the key holds or the track has no key. The card's own `core.key` stays the
+key of the whole track. The DJ API doesn't return the changes yet.
+
+`src/keychanges.rs` makes the list in four steps:
+
+1. **Scores per bar.** The key model (`music::key_probs`) reads each bar's chroma. A bar whose harmonic part is
+   20 dB below the loud bars', or that is at least 85% percussive, gives no evidence.
+2. **One signature per stretch.** A key and its relative minor share a signature: one number on the Camelot
+   wheel. A semi-Markov Viterbi pass picks the stretches. Each stretch is at least 8 bars long, each change costs
+   6 nats of log probability, and the next signature must be at least two steps around the wheel away. A move to
+   a neighbouring number (C major to G major) shares six of seven notes, so it doesn't count as a change.
+3. **Clear wins only.** On each side of a change, the voiced bars must favour their own signature by at least
+   0.25 in probability on average, and each side needs at least 4 voiced bars. Otherwise the weakest change is
+   dropped, and the check runs again.
+4. **Snap to sections.** A change within 2 bars of a section start moves onto it.
+
+Within a signature, the key named is the one (major or relative minor) that the stretch's bars favour. The tuning
+numbers were picked on synthetic chord tracks in the unit tests, on the cautious side: there is no labelled
+key-change dataset to fit them on, and a missed change costs less than a false one.
 
 ## Opus, ranges and probing
 

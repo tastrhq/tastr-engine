@@ -121,7 +121,7 @@ type StageFn = fn(&mut Ctx, &mut Card) -> Result<(), String>;
 /// The stages in run order: (name, version, required stages, run).
 const STAGES: [(&str, &str, &[&str], StageFn); 6] = [
     ("core", "0.12.0", &[], core::run),
-    ("sections", "0.2.0", &["core"], sections::run),
+    ("sections", "0.3.0", &["core"], sections::run),
     ("tags", "0.4.0", &["core", "sections"], tags::run),
     ("suggestions", "0.6.0", &["core", "sections", "tags"], suggestions::run),
     ("views", "0.2.0", &[], views::run),
