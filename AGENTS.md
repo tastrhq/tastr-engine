@@ -31,6 +31,15 @@ separate repository and pins one commit of this one. Only engine code, its docs 
 - Don't merge, tag, start a release (Run workflow with a version), publish to crates.io or change repository
   settings. Say in the pull request what the owner needs to do.
 
+## Writing
+
+- When you write or change text people read (docs, the README, error and log messages, release notes, pull request
+  text), use the `writing-clearly-and-concisely` skill. Claude Code lists it among its skills, other agents find it in
+  the shared skills folder (`.agents/skills`), and the original is in
+  [softaworks/agent-toolkit](https://github.com/softaworks/agent-toolkit). If you can't load it, write plain words in
+  short full sentences and say so in the pull request. This is for authoring work only: a review follows the review
+  guidelines below and doesn't change because of this rule.
+
 ## Engine rules
 
 - The native and WebAssembly builds must give the same results ([docs/rust-engine.md](docs/rust-engine.md)).
