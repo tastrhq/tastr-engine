@@ -304,9 +304,12 @@ fn snap(mut parts: Vec<Part>, section_starts: &[usize], sp: &[[f64; 12]], weight
     let clear = |a: Part, b: Part| margins(sp, weights, a, b).is_some_and(|(x, y)| x.min(y) >= MIN_MARGIN);
     for i in 1..parts.len() {
         let b = parts[i].start;
+        if section_starts.contains(&b) {
+            continue; // already on a section start
+        }
         let near = section_starts
             .iter()
-            .filter(|&&s| s > 0 && s < n && s != b && s.abs_diff(b) <= SNAP_BARS)
+            .filter(|&&s| s > 0 && s < n && s.abs_diff(b) <= SNAP_BARS)
             .min_by_key(|&&s| (s.abs_diff(b), s));
         let Some(&s) = near else { continue };
         let (mut left, mut right) = (parts[i - 1], parts[i]);
@@ -550,6 +553,21 @@ mod tests {
         let found = find(&probs, &weights, &[10]);
         assert_eq!(bars(found.clone()), vec![12], "{found:?}");
         assert!(found[0].score >= MIN_MARGIN, "{found:?}");
+    }
+
+    #[test]
+    fn a_change_on_a_section_start_stays_there() {
+        let clear = |k: usize| {
+            let mut p = [0.01f64; 24];
+            p[k] = 1.0 - 0.01 * 23.0;
+            p
+        };
+        let mut probs = vec![clear(0); 32];
+        probs[12..].iter_mut().for_each(|p| *p = clear(8));
+        for starts in [&[12][..], &[10, 12], &[12, 14], &[10, 12, 14]] {
+            let found = find(&probs, &[1.0; 32], starts);
+            assert_eq!(found.iter().map(|c| c.bar).collect::<Vec<_>>(), vec![12], "{starts:?}: {found:?}");
+        }
     }
 
     #[test]
