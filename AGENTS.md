@@ -34,11 +34,11 @@ separate repository and pins one commit of this one. Only engine code, its docs 
 ## Writing
 
 - When you write or change text people read (docs, the README, error and log messages, release notes, pull request
-  text), use the `writing-clearly-and-concisely` skill. This is for authoring work only: a review follows the review
-  guidelines below and doesn't change because of this rule. Claude Code lists it among its skills, other agents find it in the shared
-  skills folder (`.agents/skills`), and the original is in
+  text), use the `writing-clearly-and-concisely` skill. Claude Code lists it among its skills, other agents find it in
+  the shared skills folder (`.agents/skills`), and the original is in
   [softaworks/agent-toolkit](https://github.com/softaworks/agent-toolkit). If you can't load it, write plain words in
-  short full sentences and say so in the pull request.
+  short full sentences and say so in the pull request. This is for authoring work only: a review follows the review
+  guidelines below and doesn't change because of this rule.
 
 ## Engine rules
 
