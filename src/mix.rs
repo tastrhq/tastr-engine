@@ -554,7 +554,7 @@ impl Mix {
                             s += self.side[i];
                         }
                     }
-                    (name, (m + s > 0.0).then(|| s / (m + s)))
+                    (name, (m + s > 0.0).then_some(s / (m + s)))
                 })
                 .collect(),
         )
@@ -568,7 +568,7 @@ impl Mix {
         }
         let m: f64 = self.mid.iter().sum();
         let s: f64 = self.side.iter().sum();
-        (m + s > 0.0).then(|| (m - s) / (m + s))
+        (m + s > 0.0).then_some((m - s) / (m + s))
     }
 
     /// Plain-language notes from the measurements, for the card.
