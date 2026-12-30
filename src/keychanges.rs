@@ -159,10 +159,7 @@ pub fn find(probs: &[[f64; 24]], weights: &[f64], section_starts: &[usize]) -> V
             break;
         }
     }
-    let mut parts = snap(parts, section_starts, n);
-    for p in parts.iter_mut() {
-        p.sig = best_sig(&emit, p.start, p.end, p.sig);
-    }
+    let parts = snap(parts, section_starts, &sp, &weights[..n]);
     (1..parts.len())
         .map(|i| {
             let (a, b) = (parts[i - 1], parts[i]);
@@ -300,20 +297,29 @@ fn drop_weakest(mut parts: Vec<Part>, sp: &[[f64; 12]], weights: &[f64], emit: &
     parts
 }
 
-/// Moves each change within SNAP_BARS of a section start onto the nearest one (the earlier on a tie), unless that
-/// would pass or meet a neighbouring change.
-fn snap(mut parts: Vec<Part>, section_starts: &[usize], n: usize) -> Vec<Part> {
+/// Moves each change within SNAP_BARS of a section start onto the nearest one (the earlier on a tie), unless the move
+/// would leave a part shorter than MIN_BARS, or a change next to it no longer clear (MIN_MARGIN, MIN_VOICED).
+fn snap(mut parts: Vec<Part>, section_starts: &[usize], sp: &[[f64; 12]], weights: &[f64]) -> Vec<Part> {
+    let n = sp.len();
+    let clear = |a: Part, b: Part| margins(sp, weights, a, b).is_some_and(|(x, y)| x.min(y) >= MIN_MARGIN);
     for i in 1..parts.len() {
         let b = parts[i].start;
         let near = section_starts
             .iter()
-            .filter(|&&s| s > 0 && s < n && s.abs_diff(b) <= SNAP_BARS)
+            .filter(|&&s| s > 0 && s < n && s != b && s.abs_diff(b) <= SNAP_BARS)
             .min_by_key(|&&s| (s.abs_diff(b), s));
-        if let Some(&s) = near {
-            if s > parts[i - 1].start && s < parts[i].end {
-                parts[i - 1].end = s;
-                parts[i].start = s;
-            }
+        let Some(&s) = near else { continue };
+        let (mut left, mut right) = (parts[i - 1], parts[i]);
+        left.end = s;
+        right.start = s;
+        let long = left.end >= left.start + MIN_BARS && right.end >= right.start + MIN_BARS;
+        let ok = long
+            && clear(left, right)
+            && (i < 2 || clear(parts[i - 2], left))
+            && parts.get(i + 1).is_none_or(|&next| clear(right, next));
+        if ok {
+            parts[i - 1] = left;
+            parts[i] = right;
         }
     }
     parts
@@ -520,6 +526,30 @@ mod tests {
         assert_eq!(list[0].get("from"), Some(&Json::from("C major")), "{list:?}");
         // The card's key is still the whole track's.
         assert!(card.core.key.is_some());
+    }
+
+    #[test]
+    fn a_snap_keeps_every_part_long_and_clear() {
+        let clear = |k: usize| {
+            let mut p = [0.01f64; 24];
+            p[k] = 1.0 - 0.01 * 23.0;
+            p
+        };
+        // Eight bars of C major, then E major: a section start 2 bars early would leave 6 bars of C major.
+        let mut probs = vec![clear(0); 32];
+        probs[8..].iter_mut().for_each(|p| *p = clear(8));
+        let bars = |found: Vec<KeyChange>| found.iter().map(|c| c.bar).collect::<Vec<_>>();
+        assert_eq!(bars(find(&probs, &[1.0; 32], &[6])), vec![8]);
+        // With room to spare, the same snap goes ahead.
+        let mut probs = vec![clear(0); 32];
+        probs[12..].iter_mut().for_each(|p| *p = clear(8));
+        assert_eq!(bars(find(&probs, &[1.0; 32], &[10])), vec![10]);
+        // A snap that would leave the first part too few voiced bars stays put.
+        let mut weights = vec![0.0; 32];
+        weights[8..].iter_mut().for_each(|w| *w = 1.0);
+        let found = find(&probs, &weights, &[10]);
+        assert_eq!(bars(found.clone()), vec![12], "{found:?}");
+        assert!(found[0].score >= MIN_MARGIN, "{found:?}");
     }
 
     #[test]

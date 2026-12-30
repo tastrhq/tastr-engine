@@ -168,7 +168,8 @@ key of the whole track. The DJ API doesn't return the changes yet.
 3. **Clear wins only.** On each side of a change, the voiced bars must favour their own signature by at least
    0.25 in probability on average, and each side needs at least 4 voiced bars. Otherwise the weakest change is
    dropped, and the check runs again.
-4. **Snap to sections.** A change within 2 bars of a section start moves onto it.
+4. **Snap to sections.** A change within 2 bars of a section start moves onto it, unless the move would leave a
+   stretch shorter than 8 bars or a change next to it no longer clear by the rules in step 3.
 
 Within a signature, the key named is the one (major or relative minor) that the stretch's bars favour. The tuning
 numbers were picked on synthetic chord tracks in the unit tests, on the cautious side: there is no labelled
