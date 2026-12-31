@@ -4,7 +4,7 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
-## Unreleased
+## 0.13.2
 
 - Opus decodes about 10 times faster: a 3-minute song in about 0.7 s instead of 8 s, and its whole card in less than
   half the time. The patched decoder in `vendor/opus-decoder` now uses a real FFT. Up to 5% of the samples move by one
