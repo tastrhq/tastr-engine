@@ -756,7 +756,11 @@ fn mp4_edit(bytes: &[u8]) -> Option<Mp4Edit> {
     if movie_ts == 0 || media_ts == 0 || skip == u32::MAX as u64 || skip == u64::MAX {
         return None; // an empty edit (a gap); leave the track as it is
     }
-    Some(Mp4Edit { skip, media_timescale: media_ts, seconds: dur as f64 / movie_ts as f64 })
+    // A segment duration of 0 plays the rest of the track: fragmented MP4s (SoundCloud's, for one) write it,
+    // since the moov is written before the length is known (ISO/IEC 14496-12, 8.6.6). Infinity keeps every
+    // frame after the skip: `frames` saturates it to usize::MAX and `probe` clamps to it.
+    let seconds = if dur == 0 { f64::INFINITY } else { dur as f64 / movie_ts as f64 };
+    Some(Mp4Edit { skip, media_timescale: media_ts, seconds })
 }
 
 /// An MP4's moov box and its movie timescale (None for anything that isn't an MP4).
@@ -850,6 +854,46 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!(found[1].0, b"moov");
         assert_eq!(found[1].1.len(), 84 - 16);
+    }
+
+    /// An MP4's boxes down to the sound track's edit list: (segment duration, media time), mvhd timescale 1000,
+    /// mdhd timescale 44100.
+    fn mp4_with_edit(dur: u32, skip: u32) -> Vec<u8> {
+        fn bx(kind: &[u8], body: &[u8]) -> Vec<u8> {
+            let mut b = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+            b.extend_from_slice(kind);
+            b.extend_from_slice(body);
+            b
+        }
+        let mut mvhd = vec![0u8; 100];
+        mvhd[12..16].copy_from_slice(&1000u32.to_be_bytes());
+        let mut mdhd = vec![0u8; 24];
+        mdhd[12..16].copy_from_slice(&44100u32.to_be_bytes());
+        let mut hdlr = vec![0u8; 24];
+        hdlr[8..12].copy_from_slice(b"soun");
+        let mut elst = vec![0, 0, 0, 0, 0, 0, 0, 1];
+        elst.extend_from_slice(&dur.to_be_bytes());
+        elst.extend_from_slice(&skip.to_be_bytes());
+        elst.extend_from_slice(&[0, 1, 0, 0]);
+        let mdia = bx(b"mdia", &[bx(b"mdhd", &mdhd), bx(b"hdlr", &hdlr)].concat());
+        let trak = bx(b"trak", &[bx(b"edts", &bx(b"elst", &elst)), mdia].concat());
+        let mut b = bx(b"ftyp", b"iso5\0\0\0\0iso5");
+        b.extend(bx(b"moov", &[bx(b"mvhd", &mvhd), trak].concat()));
+        b
+    }
+
+    #[test]
+    fn an_edit_of_zero_length_plays_to_the_end() {
+        // Fragmented MP4s write a segment duration of 0: the skip still applies and nothing is cut at the end.
+        let e = mp4_edit(&mp4_with_edit(0, 2048)).expect("an edit");
+        let (skip, keep) = e.frames(44100);
+        assert_eq!(skip, 2048);
+        assert_eq!(keep, usize::MAX);
+        assert_eq!(e.apply(vec![0.5; 10_000], 44100).len(), 10_000 - 2048);
+        // An edit with a length still cuts there.
+        let e = mp4_edit(&mp4_with_edit(100, 2048)).expect("an edit");
+        assert_eq!(e.frames(44100), (2048, 4410));
+        assert_eq!(e.apply(vec![0.5; 10_000], 44100).len(), 4410);
     }
 
     #[test]

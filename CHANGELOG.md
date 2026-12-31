@@ -4,6 +4,11 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
+## Unreleased
+
+- Fragmented M4A files whose edit list gives a length of 0 decode in full. SoundCloud sends these; the engine
+  read them as no audio at all, so the card failed and a decoded stretch came back empty.
+
 ## 0.13.0
 
 - The `sections` stage (0.3.0) lists key changes within a track in `extras["sections.key_changes"]`: one entry per
