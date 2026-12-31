@@ -4,6 +4,14 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
+## Unreleased
+
+- Opus decodes about 10 times faster: a 3-minute song in about 0.7 s instead of 8 s, and its whole card in less than
+  half the time. The patched decoder in `vendor/opus-decoder` now uses a real FFT. Up to 5% of the samples move by one
+  16-bit step, and the audio is closer to libopus than before. On an Opus track's card a few small numbers can change
+  in the last digit and, rarely, a borderline drum hit. No stage version moves, and other formats are unchanged.
+  Programs that take the engine from crates.io get the unpatched decoder, so they see no difference.
+
 ## 0.13.1
 
 - Fragmented M4A files whose edit list gives a length of 0 decode in full. SoundCloud sends these; the engine

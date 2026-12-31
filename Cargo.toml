@@ -46,8 +46,8 @@ panic = "unwind"
 # Tests only: encodes the Opus the decoder tests read (no audio files in the repository).
 opus-rs = "0.1"
 
-# The engine's own builds (and the release files) use a patched copy of opus-decoder that decodes about 7.5 times
-# faster with the same output (vendor/opus-decoder/README.md). crates.io ignores this section, so the published
-# crate gets the original.
+# The engine's own builds (and the release files) use a patched copy of opus-decoder with a real FFT, about 70 times
+# faster and within one 16-bit step of the original (vendor/opus-decoder/README.md). crates.io ignores this section,
+# so the published crate gets the original.
 [patch.crates-io]
 opus-decoder = { path = "vendor/opus-decoder" }
