@@ -7,6 +7,11 @@
 //! inverse FFT is unscaled and the forward path applies `1/N`.
 
 use core::f32::consts::PI;
+use std::cell::RefCell;
+use std::sync::Arc;
+
+use rustfft::num_complex::Complex;
+use rustfft::{Fft, FftPlannerScalar};
 
 /// Complex number used by CELT FFT/MDCT primitives.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -115,49 +120,48 @@ impl KissFft {
 /// Returns: nothing; writes the forward transform to `output`.
 pub(crate) fn flat_fft_forward(input: &[f32], output: &mut [f32], n: usize) {
     assert!(input.len() >= 2 * n && output.len() >= 2 * n);
-    // Patched for the Tastr engine: the sines and cosines, computed with the same formula as before, once per
-    // size and thread instead of for every term (vendor/opus-decoder/README.md).
-    std::thread_local! {
-        static TABLES: std::cell::RefCell<Vec<(usize, Vec<(f64, f64)>)>> =
-            const { std::cell::RefCell::new(Vec::new()) };
+    // Patched for the Tastr engine: a real FFT, in f64 as the plain DFT it replaces was, with one plan and its
+    // buffers per size and thread (vendor/opus-decoder/README.md). The scalar planner never picks code by CPU, so
+    // native and WebAssembly builds do the same operations in the same order.
+    struct Plan {
+        fft: Arc<dyn Fft<f64>>,
+        buf: Vec<Complex<f64>>,
+        scratch: Vec<Complex<f64>>,
     }
-    TABLES.with(|t| {
-        let mut t = t.borrow_mut();
-        let idx = match t.iter().position(|(m, _)| *m == n) {
-            Some(i) => i,
-            None => {
-                let mut tab = Vec::with_capacity(n * n);
-                for k in 0..n {
-                    for j in 0..n {
-                        let angle = -2.0 * PI as f64 * (k as f64) * (j as f64) / (n as f64);
-                        tab.push(angle.sin_cos());
-                    }
-                }
-                t.push((n, tab));
-                t.len() - 1
-            }
-        };
-        let tab = &t[idx].1;
-        for k in 0..n {
-            let mut sum_re = 0.0f64;
-            let mut sum_im = 0.0f64;
-            let row = &tab[k * n..(k + 1) * n];
-            for j in 0..n {
-                let (sin_a, cos_a) = row[j];
-                let re = input[2 * j] as f64;
-                let im = input[2 * j + 1] as f64;
-                sum_re += re * cos_a - im * sin_a;
-                sum_im += re * sin_a + im * cos_a;
-            }
-            output[2 * k] = sum_re as f32;
-            output[2 * k + 1] = sum_im as f32;
+    std::thread_local! {
+        static PLANS: RefCell<Vec<Plan>> = const { RefCell::new(Vec::new()) };
+    }
+    PLANS.with(|p| {
+        let mut plans = p.borrow_mut();
+        let i = plans
+            .iter()
+            .position(|p| p.buf.len() == n)
+            .unwrap_or_else(|| {
+                let fft = FftPlannerScalar::new().plan_fft_forward(n);
+                let zero = Complex::new(0.0, 0.0);
+                let scratch = vec![zero; fft.get_inplace_scratch_len()];
+                plans.push(Plan {
+                    fft,
+                    buf: vec![zero; n],
+                    scratch,
+                });
+                plans.len() - 1
+            });
+        let Plan { fft, buf, scratch } = &mut plans[i];
+        for (c, x) in buf.iter_mut().zip(input.chunks_exact(2)) {
+            *c = Complex::new(x[0] as f64, x[1] as f64);
+        }
+        fft.process_with_scratch(buf, scratch);
+        for (y, c) in output.chunks_exact_mut(2).zip(buf.iter()) {
+            y[0] = c.re as f32;
+            y[1] = c.im as f32;
         }
     });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Complex32, KissFft};
+    use super::{Complex32, KissFft, flat_fft_forward};
     use core::f32::consts::PI;
 
     /// Compute libopus-style forward DFT with `1/N` scaling for tests.
@@ -210,6 +214,39 @@ mod tests {
                 a.im,
                 b.im
             );
+        }
+    }
+
+    /// The FFT gives what the plain DFT gives, at every size the decoder uses (a quarter of the MDCT size, for frames
+    /// of 2.5 to 20 ms), also when the sizes alternate as they do between long and short blocks.
+    #[test]
+    fn flat_fft_matches_the_plain_dft() {
+        for n in [480usize, 60, 240, 120, 60, 480] {
+            let input: Vec<f32> = (0..2 * n)
+                .map(|i| ((i * i * 7 + 3 * i) % 1000) as f32 / 500.0 - 1.0)
+                .collect();
+            let mut out = vec![0.0f32; 2 * n];
+            flat_fft_forward(&input, &mut out, n);
+            for k in 0..n {
+                let (mut re, mut im) = (0.0f64, 0.0f64);
+                for j in 0..n {
+                    let angle = -2.0 * core::f64::consts::PI * ((k * j) % n) as f64 / n as f64;
+                    let (s, c) = angle.sin_cos();
+                    let (a, b) = (input[2 * j] as f64, input[2 * j + 1] as f64);
+                    re += a * c - b * s;
+                    im += a * s + b * c;
+                }
+                assert!(
+                    (out[2 * k] as f64 - re).abs() < 1e-5,
+                    "n {n} bin {k}: {} vs {re}",
+                    out[2 * k]
+                );
+                assert!(
+                    (out[2 * k + 1] as f64 - im).abs() < 1e-5,
+                    "n {n} bin {k}: {} vs {im}",
+                    out[2 * k + 1]
+                );
+            }
         }
     }
 }

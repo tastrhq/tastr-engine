@@ -188,11 +188,9 @@ Added 2026-12-08, so a program using the engine needs no ffmpeg for the formats 
   Apache-2.0) at 48 kHz, drops the header's pre-skip (symphonia leaves it to the decoder) and applies its output
   gain. The crate as published decodes at only about three times real time (54 s for a 3-minute stereo song,
   against 1.5 s for libopus): its inverse MDCT does a plain DFT and computes a sine and a cosine for every term.
-  The engine's own builds use a copy in `vendor/opus-decoder` (`[patch.crates-io]` in `Cargo.toml`) that
-  computes those tables once per size, with the same formula, so the output is bit for bit the same and a
-  3-minute song decodes in 7.2 s (25 times real time). crates.io ignores the patch, so a program that takes the
-  engine from there gets the slower original. The DFT is still the bulk of the time; a real FFT in the crate
-  would be the next step. The copy also lets packets over 1500 bytes through (the crate refused them, though Opus
+  The engine's own builds use a copy in `vendor/opus-decoder` (`[patch.crates-io]` in `Cargo.toml`) with a real FFT
+  there ([Opus speed](#opus-speed)): the same song decodes in about 0.7 s. crates.io ignores the patch, so a program
+  that takes the engine from there gets the slower original. The copy also lets packets over 1500 bytes through (the crate refused them, though Opus
   limits only each frame, to 1275 bytes), and the engine refuses Opus with more than two channels, since the
   crate's multistream decoder doesn't parse Opus's self-delimiting framing. A packet the decoder refuses is
   concealed (its packet loss concealment, for as long as the packet's own TOC says), so the audio after it keeps its
@@ -208,6 +206,9 @@ Added 2026-12-08, so a program using the engine needs no ffmpeg for the formats 
   lengths match exactly for Ogg, and for WebM and Matroska too since the end padding is trimmed (2026-12-16).
 - **Native vs WebAssembly:** the decoded audio, the stretch from `range`, `probe` and the whole card were
   byte-identical on all those files, and on MP3, AAC, Vorbis (Ogg and WebM) and FLAC in Matroska.
+  A second set of files (2026-12-31) found an exception: mono at 16 to 28 kbit/s in Opus's hybrid mode (SILK and CELT
+  together) is up to 5% of full scale off libopus in some 20 ms packets, mostly at sharp attacks. Stereo and higher
+  bitrates are within one step.
 - **Files read before are unchanged:** the signals' fingerprint and the card for MP3 (44.1 and 48 kHz), AAC,
   Vorbis, FLAC and WAV are the same bits as before the change, so no stage version moved.
 - **`decode_range(bytes, start, end)`** gives the frames from `start` to `end` seconds (or to the end) at the
@@ -215,8 +216,8 @@ Added 2026-12-08, so a program using the engine needs no ffmpeg for the formats 
   list, Opus pre-skip). It keeps only the range, so a stretch near the end of a three-hour file never holds the
   whole file. Other codecs decode from the start of the file (sample-exact; they decode fast enough that it costs
   little), and mixed down the range is exactly the samples `decode` gives.
-- **Opus ranges seek.** Decoding Opus from the start costs about 2.4 s per minute of audio before the stretch
-  (with the patched decoder), so an Opus range that starts 2 s or more into the file reads the packets before it
+- **Opus ranges seek.** Decoding Opus from the start cost about 2.4 s per minute of audio before the stretch
+  when this was added (about 0.25 s since the FFT), so an Opus range that starts 2 s or more into the file reads the packets before it
   without decoding them, counting each one's frames from its table of contents (a 30-minute file's take about
   0.05 s), and starts a fresh decoder at the last packet 500 ms or more before the start. Those 500 ms let the
   decoder settle and are dropped with the rest before the start. RFC 7845 asks for at least 80 ms, but on the
@@ -234,6 +235,28 @@ Added 2026-12-08, so a program using the engine needs no ffmpeg for the formats 
   Opus), so a caller can decode several stretches far apart one by one instead of in one long run.
 - **Size:** the WebAssembly file grew from 7.31 MB to 7.73 MB (the Opus decoder, the Matroska demuxer and the
   new calls), release build.
+
+### Opus speed
+
+The decoder's inverse MDCT ran a plain DFT, whose work grows with the square of its size. A first patch (2026-12-08)
+kept its sines and cosines in tables; the second (2026-12-31) replaced it with an f64 FFT from rustfft's scalar planner,
+the one the rest of the engine uses. CPU seconds on a cloud machine for a 3-minute synthetic stereo track (Opus at
+160 kbit/s, MP3 at 256 kbit/s), best of 2 or 3 runs:
+
+| | Opus, tables | Opus, FFT | MP3 |
+| --- | --- | --- | --- |
+| Decode | 8.0 | 0.7 | 0.2 |
+| Whole card | 15.9 | 6.6 | 7.4 |
+| Decode, WebAssembly | 8.7 | 1.3 | |
+
+- **Samples:** checked on 14 synthetic files (stereo and mono, 16 to 160 kbit/s, frames of 2.5 to 60 ms, Ogg, WebM and
+  Matroska) and 8 pieces of real music at 160 kbit/s. At most 4.8% of samples moved, none by more than one 16-bit
+  step. On the music the mean error against libopus fell from about 1.2e-6 to 1.1e-8.
+- **Cards:** the waveform and spectrogram images change by a few bytes, and a few drum velocities, accents and
+  energies by 0.001. One piece of music changed more: a tom hit went from 0.90 to 0.70 and a kick from 0.14 to 0.16.
+  All 8 pieces now get the card that libopus's own decode gives, apart from a few bytes of the images; before, up to
+  11 fields differed. So no stage version moved.
+- **Native vs WebAssembly:** the whole decode, a stretch, the length and the card are the same bytes on all 22 files.
 
 ## How the two builds stay identical
 

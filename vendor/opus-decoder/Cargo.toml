@@ -1,5 +1,5 @@
-# opus-decoder 0.1.1 from crates.io (https://github.com/TadeuszWolfGang/Rusopus), MIT OR Apache-2.0, with one
-# change: see README.md. The engine's Cargo.toml patches crates.io's copy with this one.
+# opus-decoder 0.1.1 from crates.io (https://github.com/TadeuszWolfGang/Rusopus), MIT OR Apache-2.0, with two
+# changes: see README.md. The engine's Cargo.toml patches crates.io's copy with this one.
 [package]
 name = "opus-decoder"
 version = "0.1.1"
@@ -9,4 +9,5 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+rustfft = "6"
 thiserror = "2.0.18"

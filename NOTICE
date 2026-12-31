@@ -37,8 +37,8 @@ Chord model in src/models/chordmini.bin
 Third-party crates
   symphonia (optional "decode" feature, on by default): MPL-2.0.
   opus-decoder (optional "decode" feature, on by default; decodes Opus), Copyright (c) 2026 Tadeusz Wójcik:
-  MIT OR Apache-2.0. The engine's own builds use a copy with one function changed, in vendor/opus-decoder with
-  its licence texts. Its error type uses thiserror: MIT OR Apache-2.0.
+  MIT OR Apache-2.0. The engine's own builds use a changed copy, in vendor/opus-decoder with its licence
+  texts and a list of the changes. Its error type uses thiserror: MIT OR Apache-2.0.
   rustfft: MIT OR Apache-2.0. libm: MIT OR Apache-2.0. miniz_oxide: MIT OR Zlib OR Apache-2.0.
 
 Tests only (dev-dependencies; not part of the crate's builds)
