@@ -4,6 +4,14 @@ Each release's notes are its section here: the release workflow refuses a versio
 ([docs/ci.md](docs/ci.md#release)). Pull requests add their lines under `## Unreleased`; the release pull request
 renames that heading to the new version ([When to release](docs/ci.md#when-to-release)).
 
+## Unreleased
+
+- A new `mixability` stage (0.1.0) says how clean a track's opening and closing are to mix on, in
+  `extras["mixability"]`: how steady a kick the first and last 16 s have, fades, silence before the music, whether the
+  track was cut out of a continuous mix, where the intro ends, where the outro starts, the drop, and a score from 0 to
+  1 ([docs/rust-engine.md](docs/rust-engine.md#intro-and-outro-mixability)). The rest of the card is unchanged, and
+  the library API in `src/dj.rs` doesn't run the stage.
+
 ## 0.13.2
 
 - Opus decodes about 10 times faster: a 3-minute song in about 0.7 s instead of 8 s, and its whole card in less than

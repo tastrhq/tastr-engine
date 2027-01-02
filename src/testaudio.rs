@@ -208,3 +208,22 @@ fn uint(v: u64) -> Vec<u8> {
     let first = b.iter().position(|&x| x != 0).unwrap_or(7);
     b[first..].to_vec()
 }
+
+/// Mono samples at the engine's rate as a 16-bit WAV called `name` in the folder that `OPUS_FIXTURES` names.
+pub fn write_wav_fixture(name: &str, y: &[f32]) {
+    let dir = std::env::var("OPUS_FIXTURES").expect("OPUS_FIXTURES");
+    std::fs::create_dir_all(&dir).unwrap();
+    let data: Vec<u8> = y.iter().flat_map(|v| ((v * 32767.0) as i16).to_le_bytes()).collect();
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + data.len() as u32).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend([1, 0, 1, 0]); // PCM, mono
+    wav.extend(crate::SR.to_le_bytes());
+    wav.extend((2 * crate::SR).to_le_bytes());
+    wav.extend([2, 0, 16, 0]);
+    wav.extend(b"data");
+    wav.extend((data.len() as u32).to_le_bytes());
+    wav.extend(data);
+    std::fs::write(format!("{dir}/{name}"), wav).unwrap();
+}

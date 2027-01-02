@@ -694,20 +694,6 @@ mod tests {
     #[test]
     #[ignore]
     fn write_tempo_change_fixture() {
-        let dir = std::env::var("OPUS_FIXTURES").expect("OPUS_FIXTURES");
-        std::fs::create_dir_all(&dir).unwrap();
-        let data: Vec<u8> = tempo_change().iter().flat_map(|v| ((v * 32767.0) as i16).to_le_bytes()).collect();
-        let mut wav = b"RIFF".to_vec();
-        wav.extend((36 + data.len() as u32).to_le_bytes());
-        wav.extend(b"WAVEfmt ");
-        wav.extend(16u32.to_le_bytes());
-        wav.extend([1, 0, 1, 0]); // PCM, mono
-        wav.extend(SR.to_le_bytes());
-        wav.extend((2 * SR).to_le_bytes());
-        wav.extend([2, 0, 16, 0]);
-        wav.extend(b"data");
-        wav.extend((data.len() as u32).to_le_bytes());
-        wav.extend(data);
-        std::fs::write(format!("{dir}/tempo-change.wav"), wav).unwrap();
+        crate::testaudio::write_wav_fixture("tempo-change.wav", &tempo_change());
     }
 }
