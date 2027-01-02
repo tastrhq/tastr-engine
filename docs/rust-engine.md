@@ -58,8 +58,8 @@ engine-rs/
   src/rhythm.rs      the onset tempogram, librosa's tempo estimate, its dynamic-programming beat tracker and
                      onset peak picking
   src/segment.rs     librosa.segment.agglomerative: Ward clustering where only neighbouring bars may merge
-  src/stages/        the card stages, one file each: core, sections, tags, suggestions, views, mix; mod.rs holds
-                     the shared signals (Ctx) and runs the stages in order
+  src/stages/        the card stages, one file each: core, sections, tags, suggestions, views, mix,
+                     mixability; mod.rs holds the shared signals (Ctx) and runs the stages in order
   src/drums.rs       the drum lanes: semi-adaptive NMF, unmixing, kick/tom, snare/clap/perc and closed/open
                      hat; with the optional ADTOF drum model, the hits the server hands in (set_model)
   src/music.rs       key model, confidence calibration, modes, chord matching, roman numerals
@@ -177,6 +177,24 @@ key of the whole track. The DJ API doesn't return the changes yet.
 Within a signature, the key named is the one (major or relative minor) that the stretch's bars favour. The tuning
 numbers were picked on synthetic chord tracks in the unit tests, on the cautious side: there is no labelled
 key-change dataset to fit them on, and a missed change costs less than a false one.
+
+## Intro and outro mixability
+
+The `mixability` stage (`src/stages/mixability.rs`) measures how clean a track's two ends are to mix on. It reads the
+mono signal and needs no other stage. Its result is `extras["mixability"]`:
+
+| Field | What it says |
+|---|---|
+| `intro_beat`, `outro_beat` | How steady a kick the first and the last 16 s have, 0 to 1. It is the best autocorrelation of the attacks between 35 and 150 Hz at 80 to 150 BPM, lowered when the kick is weak or covers only part of the 16 s. From 0.5 up the beat is clean enough to mix on |
+| `fade_in`, `fade_out` | The level ramps by at least 10 dB over at least 4 s at that end |
+| `leading_silence_s`, `leading_silence` | Seconds before the first 50 ms louder than -50 dBFS, and whether that is more than 2 s |
+| `mixed_cut` | Both ends start and stop at full level, as in a track cut out of a continuous mix |
+| `intro_end_s`, `outro_start_s` | Where the track first is full and where it last stops being so; null when no 8 s stretch is full. Full means at least 40% of the level of the track's middle half and, if the middle has treble, at least 60% of its share of power above 4 kHz |
+| `drop_s` | The first jump into a full stretch after at least 6 s that aren't full; null without one |
+| `score` | 0 to 1: the two beats and the length (up to 6 minutes) add to it; a fade, a cut and leading silence take from it |
+
+The thresholds were set on made-up audio and haven't been fitted on real tracks. The engine sees only the audio: a
+program that knows the title can also treat "(Mixed)" in it as a cut.
 
 ## Opus, ranges and probing
 

@@ -1,9 +1,10 @@
-//! The pipeline stages: core, sections, tags, suggestions, views and mix, run in that order
-//! over one shared set of signals, each writing its part of the card.
+//! The pipeline stages: core, sections, tags, suggestions, views, mix and mixability, run in that
+//! order over one shared set of signals, each writing its part of the card.
 
 pub mod core;
 pub mod feel;
 pub mod mix;
+pub mod mixability;
 pub mod sections;
 pub mod suggestions;
 pub mod tags;
@@ -119,13 +120,14 @@ impl Ctx {
 type StageFn = fn(&mut Ctx, &mut Card) -> Result<(), String>;
 
 /// The stages in run order: (name, version, required stages, run).
-const STAGES: [(&str, &str, &[&str], StageFn); 6] = [
+const STAGES: [(&str, &str, &[&str], StageFn); 7] = [
     ("core", "0.13.0", &[], core::run),
     ("sections", "0.3.1", &["core"], sections::run),
     ("tags", "0.4.0", &["core", "sections"], tags::run),
     ("suggestions", "0.6.0", &["core", "sections", "tags"], suggestions::run),
     ("views", "0.2.0", &[], views::run),
     ("mix", "0.2.1", &[], mix::run),
+    ("mixability", "0.1.0", &[], mixability::run),
 ];
 
 /// Every stage over the audio; a failing stage is recorded in card.errors and the stages that
